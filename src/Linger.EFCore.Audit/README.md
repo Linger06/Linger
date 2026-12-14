@@ -1,5 +1,7 @@
 # Linger.EFCore.Audit
 
+> Breaking changes and 2.0 migration notes are documented in the [Linger migration guide](../Linger/MIGRATION.md).
+
 An Entity Framework Core audit trail library for automatically tracking data changes.
 
 ## ✨ Features
@@ -59,9 +61,7 @@ public class AppDbContext : DbContext
 public class CurrentUserProvider : IAuditUserProvider 
 { 
     // Can get user info from your authentication system
-    public string? UserName => "john.doe"; 
-    
-    public string GetUser() => UserName ?? "anonymous"; 
+    public string? GetUser() => "john.doe";
 }
 
 // 3. Register services and interceptor
@@ -88,6 +88,30 @@ services.AddDbContext<AppDbContext>((serviceProvider, options) =>
 });
 ```
 
+### Audit time
+
+The interceptor uses UTC by default. Applications that need a specific time zone can register `IAuditTimeProvider`; the interceptor obtains a fresh timestamp for each save operation:
+
+```csharp
+public sealed class ChinaStandardTimeAuditTimeProvider : IAuditTimeProvider
+{
+    public DateTimeOffset GetNow() =>
+        DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8));
+}
+
+services.AddSingleton<IAuditTimeProvider, ChinaStandardTimeAuditTimeProvider>();
+```
+
+The existing two-parameter constructor remains supported. If no time provider is registered, UTC behavior is preserved.
+
+### Retrying a failed save and generated keys
+
+**A failed save raises an exception; retrying is optional.** The audit interceptor neither suppresses exceptions from `SaveChanges` / `SaveChangesAsync` nor calls save again. The caller can report the error, end the unit of work, and dispose of the `DbContext`. No second save is needed to clean up audit rows.
+
+Pending audit rows matter if the caller knows the first save did not commit, corrects the cause, and explicitly saves again on the **same `DbContext`**. For entities that do not implement `ISoftDelete`, the interceptor regenerates its own pending audit rows from the current changes and leaves application-added audit rows alone. Entities implementing `ISoftDelete` are excluded even for ordinary updates. There is no cross-context deduplication; if the commit outcome is unknown, check the database before retrying.
+
+`EntityId` is captured **before** the database write. If any part of the primary key is still temporary (for example, an identity column generated on insert), the audit row stores `null`; it is not updated after the insert. Keys already available at save time are recorded, including keys assigned in advance by the InMemory provider.
+
 ### Example Usage
 
 Automatic tracking of all changes to entities:
@@ -108,9 +132,16 @@ await dbContext.SaveChangesAsync();  // Automatically generates "Modified" audit
 
 // Delete entity
 dbContext.Users.Remove(user);
-await dbContext.SaveChangesAsync();  // Automatically generates "Deleted" audit record (soft delete)
+await dbContext.SaveChangesAsync();  // Soft delete: generates a Modified audit record
 ```
 
+### Soft-delete limitations
+
+When `Remove` receives a key-only entity, the interceptor does not write unloaded business columns back to the database. To change business data as well, load the entity and edit it explicitly. `CurrentValuesSnapshot` reflects the tracked object; no database read is performed to fill in a stub. Load the entity first if a full audit snapshot is required. If the model uses a concurrency token, its correct original value is still required.
+
+For entities implementing `ISoftDelete`, use `Remove` + `SaveChanges` so the interceptor can convert deletion to an update and record deletion metadata. **Do not call `ExecuteDelete` / `ExecuteDeleteAsync` for these entities**: they delete directly in the database and bypass the ChangeTracker and `SaveChanges` interceptors, physically removing rows. For bulk soft deletion, explicitly update `IsDeleted` and related fields, and handle audit metadata and audit rows yourself.
+
+Hiding soft-deleted rows depends on an EF Core global query filter. Explicitly call `ApplyGlobalFilters<ISoftDelete>(e => e.IsDeleted != true)` in `OnModelCreating`; `ApplyAudit()` does not enable this filter automatically.
 ### Querying Audit Records
 
 Audit records are stored in the `AuditTrails` DbSet and can be queried in various ways:
@@ -171,10 +202,9 @@ public class AuditTrailEntry
     public string? EntityId { get; set; }
     public Dictionary<string, object>? OldValues { get; set; }
     public Dictionary<string, object>? NewValues { get; set; }
+    public Dictionary<string, object>? CurrentValuesSnapshot { get; set; }
     public List<string>? AffectedColumns { get; set; }
     public DateTimeOffset TimeStamp { get; set; }
-    public Dictionary<string, object>? Changes { get; set; }
-    public IEnumerable<PropertyEntry>? TempProperties { get; set; }
 }
 ```
 
@@ -184,6 +214,7 @@ The `AuditTrailEntry` captures:
 - Username performing the change
 - Timestamp
 - Old and new property values
+- Complete current non-key property value snapshot
 - List of modified columns
 
 ## 🔍 Automatic Tracking
@@ -191,6 +222,48 @@ The `AuditTrailEntry` captures:
 - Creation audit: CreatorId, CreationTime
 - Modification audit: LastModifierId, LastModificationTime
 - Soft delete: IsDeleted, DeleterId, DeletionTime
+
+## 🔧 Advanced Configuration
+
+### Handling Legacy Database DateTime Types
+
+When an existing database uses `datetime` instead of `datetimeoffset`, configure the audit properties in the EF Core entity mapping:
+
+```csharp
+public class UserEntityConfiguration : IEntityTypeConfiguration<User>
+{
+    public void Configure(EntityTypeBuilder<User> entity)
+    {
+        entity.Property(e => e.CreationTime)
+            .HasColumnType("datetime")
+            .HasConversion(
+                value => value.ToDateTime(),
+                value => new DateTimeOffset(value));
+
+        entity.Property(e => e.LastModificationTime)
+            .HasColumnType("datetime")
+            .HasConversion(
+                value => value.HasValue ? value.Value.ToDateTime() : (DateTime?)null,
+                value => value.HasValue
+                    ? new DateTimeOffset(value.Value, TimeSpan.Zero)
+                    : (DateTimeOffset?)null);
+
+        entity.Property(e => e.DeletionTime)
+            .HasColumnType("datetime")
+            .HasConversion(
+                value => value.HasValue ? value.Value.ToDateTime() : (DateTime?)null,
+                value => value.HasValue
+                    ? new DateTimeOffset(value.Value, TimeSpan.Zero)
+                    : (DateTimeOffset?)null);
+
+        entity.Property(e => e.CreatorId).HasMaxLength(30).IsUnicode(false);
+        entity.Property(e => e.LastModifierId).HasMaxLength(30).IsUnicode(false);
+        entity.Property(e => e.DeleterId).HasMaxLength(30).IsUnicode(false);
+    }
+}
+```
+
+The conversion loses the original timezone offset. Store and read these values consistently as UTC; `TimeSpan.Zero` represents the UTC offset.
 
 ## 📊 Logging
 

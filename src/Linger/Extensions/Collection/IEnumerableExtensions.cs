@@ -1,6 +1,4 @@
-using System.Reflection;
-using Linger.Extensions.Core;
-
+﻿
 namespace Linger.Extensions.Collection;
 
 /// <summary>
@@ -58,132 +56,6 @@ public static partial class IEnumerableExtensions
         }
     }
 
-#if !NETFRAMEWORK || NET462_OR_GREATER
-
-    /// <summary>
-    /// Check if the <see cref="CustomAttributeData"/> enumerable contains the specified <see cref="Attribute"/>.
-    /// </summary>
-    /// <param name="customs">The source enumerable of <see cref="CustomAttributeData"/>.</param>
-    /// <param name="type">The type of the <see cref="Attribute"/> to check for.</param>
-    /// <returns><c>true</c> if the specified <see cref="Attribute"/> is found; otherwise, <c>false</c>.</returns>
-    /// <example>
-    /// <code>
-    /// var attributes = typeof(MyClass).CustomAttributes;
-    /// bool hasAttribute = attributes.HasAttribute(typeof(MyAttribute));
-    /// // Output: true or false
-    /// </code>
-    /// </example>
-    public static bool HasAttribute(this IEnumerable<CustomAttributeData> customs, Type type)
-    {
-        ArgumentNullException.ThrowIfNull(customs);
-        ArgumentNullException.ThrowIfNull(type);
-
-        return customs.Any(a => a.AttributeType == type);
-    }
-
-#endif
-
-    /// <summary>
-    /// Converts an <see cref="IEnumerable{T}"/> to a <see cref="DataTable"/>.
-    /// </summary>
-    /// <typeparam name="T">The type of the elements in the enumerable.</typeparam>
-    /// <param name="recordList">The source enumerable.</param>
-    /// <param name="actionColumn">An optional action to perform on each <see cref="DataColumn"/>.</param>
-    /// <param name="actionRow">An optional action to perform on each <see cref="DataRow"/>.</param>
-    /// <returns>A <see cref="DataTable"/> that contains the elements of the source enumerable.</returns>
-    /// <exception cref="ArgumentNullException">Thrown if <paramref name="recordList"/> is null.</exception>
-    /// <example>
-    /// <code>
-    /// var list = new List&lt;Person&gt; { new Person { Id = 1, Name = "John" }, new Person { Id = 2, Name = "Jane" } };
-    /// DataTable dt = list.ToDataTable();
-    /// // Output: DataTable with columns "Id" and "Name" and rows [{1, "John"}, {2, "Jane"}]
-    /// </code>
-    /// </example>
-#if NET5_0_OR_GREATER
-    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("This method uses reflection to discover properties. Use an explicit DataTable projection for AOT/trimming scenarios.")]
-#endif
-    public static DataTable ToDataTable<T>(this IEnumerable<T> recordList, Action<DataColumn, ColumnInfo>? actionColumn = null, Action<DataRow, ColumnInfo, T>? actionRow = null) // where T : new()
-    {
-        ArgumentNullException.ThrowIfNull(recordList);
-
-        Type type = typeof(T);
-        var columns = type.GetColumnsInfo();
-        DataTable dt = new DataTable()
-            .AddColumns(columns, actionColumn)
-            .AddRows(columns, recordList, actionRow);
-        return dt;
-    }
-
-    /// <summary>
-    /// Adds columns to the <see cref="DataTable"/> based on the specified column information.
-    /// </summary>
-    /// <param name="dt">The <see cref="DataTable"/> to add columns to.</param>
-    /// <param name="columns">The column information.</param>
-    /// <param name="action">An optional action to perform on each <see cref="DataColumn"/>.</param>
-    /// <returns>The <see cref="DataTable"/> with the added columns.</returns>
-    /// <example>
-    /// <code>
-    /// var dt = new DataTable();
-    /// var columns = new List&lt;ColumnInfo&gt; { new ColumnInfo { PropertyName = "Id", Property = typeof(Person).GetProperty("Id") } };
-    /// dt.AddColumns(columns);
-    /// // Output: DataTable with column "Id"
-    /// </code>
-    /// </example>
-    private static DataTable AddColumns(this DataTable dt, IEnumerable<ColumnInfo> columns, Action<DataColumn, ColumnInfo>? action = null)
-    {
-        foreach (ColumnInfo column in columns)
-        {
-            Type type = column.Property.PropertyType;
-            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Nullable<>))
-            {
-                type = type.GetGenericArguments()[0];
-            }
-
-            var dataColumn = new DataColumn(column.PropertyName, type);
-            action?.Invoke(dataColumn, column);
-
-            dt.Columns.Add(dataColumn);
-        }
-
-        return dt;
-    }
-
-    /// <summary>
-    /// Adds rows to the <see cref="DataTable"/> based on the specified column information and source enumerable.
-    /// </summary>
-    /// <typeparam name="T">The type of the elements in the source enumerable.</typeparam>
-    /// <param name="dt">The <see cref="DataTable"/> to add rows to.</param>
-    /// <param name="columns">The column information.</param>
-    /// <param name="list">The source enumerable.</param>
-    /// <param name="action">An optional action to perform on each <see cref="DataRow"/>.</param>
-    /// <returns>The <see cref="DataTable"/> with the added rows.</returns>
-    /// <example>
-    /// <code>
-    /// var dt = new DataTable();
-    /// var columns = new List&lt;ColumnInfo&gt; { new ColumnInfo { PropertyName = "Id", Property = typeof(Person).GetProperty("Id") } };
-    /// var list = new List&lt;Person&gt; { new Person { Id = 1 }, new Person { Id = 2 } };
-    /// dt.AddRows(columns, list);
-    /// // Output: DataTable with rows [{1}, {2}]
-    /// </code>
-    /// </example>
-    private static DataTable AddRows<T>(this DataTable dt, IEnumerable<ColumnInfo> columns, IEnumerable<T> list, Action<DataRow, ColumnInfo, T>? action = null) //where T : new()
-    {
-        foreach (T item in list)
-        {
-            DataRow row = dt.NewRow();
-            foreach (ColumnInfo column in columns)
-            {
-                var value = column.Property.GetValue(item, null);
-                row[column.PropertyName] = value ?? DBNull.Value;
-                action?.Invoke(row, column, item);
-            }
-
-            dt.Rows.Add(row);
-        }
-
-        return dt;
-    }
-
     /// <summary>
     /// Converts the <see cref="IEnumerable{T}"/> to a string, with each element separated by the specified separator.
     /// </summary>
@@ -191,6 +63,10 @@ public static partial class IEnumerableExtensions
     /// <param name="self">The enumerable to convert.</param>
     /// <param name="separator">The separator to use between elements.</param>
     /// <param name="format">A function to format each element. If not provided, ToString() will be used.</param>
+    /// <remarks>
+    /// 默认使用元素自身的 ToString() 格式，数值和日期可能受当前区域性影响。
+    /// 需要固定格式时请通过 format 指定 CultureInfo.InvariantCulture；此方法不提供可逆的序列化格式。
+    /// </remarks>
     /// <returns>A string representation of the enumerable with elements separated by the specified separator.</returns>
     /// <exception cref="ArgumentNullException">Thrown when separator is null.</exception>
     /// <example>
@@ -208,7 +84,7 @@ public static partial class IEnumerableExtensions
     public static string ToSeparatedString<T>(this IEnumerable<T>? self, string separator = ",", Func<T, string>? format = null)
     {
         ArgumentNullException.ThrowIfNull(separator);
-        if (self == null) return string.Empty;
+        if (self is null) return string.Empty;
 
         var formattedList = self.Select(item => format?.Invoke(item) ?? item?.ToString() ?? string.Empty);
         return string.Join(separator, formattedList);
@@ -242,6 +118,7 @@ public static partial class IEnumerableExtensions
         return !e.MoveNext();
     }
 
+#if !NET11_0_OR_GREATER
     /// <summary>
     /// Performs a full outer join on two sequences.
     /// </summary>
@@ -258,6 +135,7 @@ public static partial class IEnumerableExtensions
     /// <remarks>
     /// The result contains rows for keys that appear in either sequence. Where no match exists, the corresponding side is its default value.
     /// Duplicate keys produce multiple rows.
+    /// 保留 outer 顺序及每组匹配项的 inner 顺序；未匹配的 inner 项按原顺序追加。null 键不匹配。
     /// </remarks>
     /// <example>
     /// <code>
@@ -303,23 +181,44 @@ public static partial class IEnumerableExtensions
 
         IEnumerable<TResult> Iterator()
         {
-            ILookup<TKey, TOuter> outerLookup = outer.ToLookup(outerKeySelector, comparer);
-            ILookup<TKey, TInner> innerLookup = inner.ToLookup(innerKeySelector, comparer);
-            var keys = new HashSet<TKey>(outerLookup.Select(group => group.Key), comparer);
-            keys.UnionWith(innerLookup.Select(group => group.Key));
+            var innerItems = inner.Select(item => (Item: item, Key: innerKeySelector(item))).ToList();
+            var innerLookup = innerItems.Where(entry => entry.Key is not null)
+                .ToLookup(entry => entry.Key, entry => entry.Item, comparer);
+            var matchedKeys = new HashSet<TKey>(comparer);
 
-            foreach (TKey key in keys)
+            foreach (var outerItem in outer)
             {
-                foreach (TOuter? outerItem in outerLookup[key].DefaultIfEmpty())
+                var key = outerKeySelector(outerItem);
+                var hasMatch = false;
+                if (key is not null)
                 {
-                    foreach (TInner? innerItem in innerLookup[key].DefaultIfEmpty())
+                    foreach (var innerItem in innerLookup[key])
                     {
+                        hasMatch = true;
                         yield return resultSelector(outerItem, innerItem);
                     }
+                }
+
+                if (hasMatch)
+                {
+                    matchedKeys.Add(key);
+                }
+                else
+                {
+                    yield return resultSelector(outerItem, default);
+                }
+            }
+
+            foreach (var entry in innerItems)
+            {
+                if (entry.Key is null || !matchedKeys.Contains(entry.Key))
+                {
+                    yield return resultSelector(default, entry.Item);
                 }
             }
         }
     }
+#endif
 
     /// <summary>
     /// Paginates the <see cref="IEnumerable{T}"/> based on the specified page index and page size.

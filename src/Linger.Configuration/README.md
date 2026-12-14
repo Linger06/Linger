@@ -2,7 +2,7 @@
 
 A lightweight configuration helper library for .NET applications.
 
-> Upgrading from 1.6 to 2.0? See [Preparing for Linger 2.0](https://github.com/Linger06/Linger/blob/v1.6.0/src/Linger/MIGRATION.md).
+> Upgrading from 1.x? See the [2.0 migration guide](https://github.com/Linger06/Linger/blob/v2.0.0/src/Linger/MIGRATION.md).
 
 ## Overview
 

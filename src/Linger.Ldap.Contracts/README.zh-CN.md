@@ -1,10 +1,12 @@
 # Linger.Ldap.Contracts
 
+> 破坏性变更与 2.0 迁移说明见 [Linger 迁移指南](../Linger/MIGRATION.zh-CN.md)。
+
 用于 .NET 应用的 LDAP 核心契约与共享模型包。
 
 ## 介绍
 
-Linger.Ldap.Contracts 定义了与具体 LDAP 提供程序无关的抽象层。业务代码只依赖统一接口，即可在不同实现之间切换。
+Linger.Ldap.Contracts 按提供程序的真实能力分别定义契约：`ILdapClient` 表示原生异步 LDAP 操作，`IActiveDirectoryClient` 表示同步 Windows Active Directory 操作。
 
 ## 支持的框架
 
@@ -15,15 +17,16 @@ Linger.Ldap.Contracts 定义了与具体 LDAP 提供程序无关的抽象层。�
 
 ## 包含内容
 
-- `ILdap`：LDAP 核心操作接口
+- `ILdapClient`：原生异步 LDAP 操作接口
+- `IActiveDirectoryClient`：同步 Windows Active Directory 操作接口
 - `LdapConfig`、`LdapCredentials`：连接配置模型
-- `AdUserInfo`：统一用户信息模型
+- `LdapUserInfo`：统一用户信息模型
 
 ## ASP.NET Core 集成
 
 ### 配置服务
 
-在 DI 中注册配置和一个具体实现：
+在 DI 中注册与所选提供程序匹配的契约；应用同时使用两个提供程序时可以同时注册：
 
 ```csharp
 using Linger.Ldap.Contracts;
@@ -32,9 +35,10 @@ public void ConfigureServices(IServiceCollection services)
 {
     services.Configure<LdapConfig>(Configuration.GetSection("LdapConfig"));
 
-    // 二选一：只注册一个具体实现
-    services.AddScoped<ILdap, Linger.Ldap.ActiveDirectory.Ldap>();
-    // services.AddScoped<ILdap, Linger.Ldap.Novell.Ldap>();
+    services.AddScoped<ILdapClient, Linger.Ldap.Novell.NovellLdapClient>();
+    services.AddScoped<IActiveDirectoryClient, Linger.Ldap.ActiveDirectory.AdLdapClient>();
+    services.AddScoped<ILdapCredentialValidator, Linger.Ldap.Novell.NovellLdapClient>();
+    services.AddScoped<IActiveDirectoryCredentialValidator, Linger.Ldap.ActiveDirectory.AdLdapClient>();
 }
 ```
 
@@ -43,11 +47,12 @@ public void ConfigureServices(IServiceCollection services)
 ```json
 {
   "LdapConfig": {
-    "Url": "ldap.example.com",
+    "Url": "dc01.example.com",
     "Domain": "example",
     "SearchBase": "DC=example,DC=com",
     "SearchFilter": "(&(objectClass=user)(|(sAMAccountName={0})(userPrincipalName={0})(mail={0})))",
     "Security": true,
+    "MaxResults": 1000,
     "Credentials": {
       "BindDn": "serviceaccount",
       "BindCredentials": "password"
@@ -71,9 +76,9 @@ public void ConfigureServices(IServiceCollection services)
 ```csharp
 public class AuthenticationService
 {
-    private readonly ILdap _ldap;
+    private readonly ILdapClient _ldap;
 
-    public AuthenticationService(ILdap ldap)
+    public AuthenticationService(ILdapClient ldap)
     {
         _ldap = ldap;
     }
@@ -104,14 +109,14 @@ public class AuthenticationService
 ```csharp
 public class UserService
 {
-    private readonly ILdap _ldap;
+    private readonly ILdapClient _ldap;
 
-    public UserService(ILdap ldap)
+    public UserService(ILdapClient ldap)
     {
         _ldap = ldap;
     }
 
-    public async Task<AdUserInfo?> GetUserInfoAsync(
+    public async Task<LdapUserInfo?> GetUserInfoAsync(
         string username,
         CancellationToken cancellationToken = default)
     {
@@ -120,7 +125,7 @@ public class UserService
             cancellationToken: cancellationToken);
     }
 
-    public async Task<IEnumerable<AdUserInfo>> SearchUsersAsync(
+    public async Task<IReadOnlyList<LdapUserInfo>> SearchUsersAsync(
         string searchTerm,
         CancellationToken cancellationToken = default)
     {
@@ -169,11 +174,13 @@ var users = await _ldap.SearchUsersByFilterAsync(
 
 ## 取消操作支持
 
-所有异步 LDAP 操作都支持 `CancellationToken`，适用于超时控制和请求取消。
+所有 `ILdapClient` 操作都接受 `CancellationToken`，Novell 提供程序会将取消传递到原生异步 LDAP 调用。`IActiveDirectoryClient` 刻意保持同步，因为 `System.DirectoryServices` 不提供异步搜索操作。
+
+`FindUserAsync` 和 `GetUsersAsync` 会拒绝空白用户名，`SearchUsersByFilterAsync` 会拒绝空白过滤器。如果确实需要宽泛查询，请显式传入原始 LDAP 过滤器。
 
 ```csharp
 public async Task<bool> ValidateUserWithTimeoutAsync(
-    ILdap ldap,
+    ILdapCredentialValidator ldap,
     string username,
     string password,
     int timeoutSeconds = 5)
@@ -182,11 +189,10 @@ public async Task<bool> ValidateUserWithTimeoutAsync(
 
     try
     {
-        var (isValid, _) = await ldap.ValidateUserAsync(
+        return await ldap.ValidateCredentialsAsync(
             username,
             password,
             cancellationToken: cts.Token);
-        return isValid;
     }
     catch (OperationCanceledException)
     {
@@ -199,27 +205,27 @@ public async Task<bool> ValidateUserWithTimeoutAsync(
 ## 核心接口
 
 ```csharp
-public interface ILdap
+public interface ILdapClient
 {
-    Task<(bool IsValid, AdUserInfo? AdUserInfo)> ValidateUserAsync(
+    Task<(bool IsValid, LdapUserInfo? LdapUserInfo)> ValidateUserAsync(
         string userName,
         string password,
         string? searchBase = null,
         CancellationToken cancellationToken = default);
 
-    Task<AdUserInfo?> FindUserAsync(
+    Task<LdapUserInfo?> FindUserAsync(
         string userName,
         LdapCredentials? ldapCredentials = null,
         string? searchBase = null,
         CancellationToken cancellationToken = default);
 
-    Task<IEnumerable<AdUserInfo>> GetUsersAsync(
+    Task<IReadOnlyList<LdapUserInfo>> GetUsersAsync(
         string userName,
         LdapCredentials? ldapCredentials = null,
         string? searchBase = null,
         CancellationToken cancellationToken = default);
 
-    Task<IEnumerable<AdUserInfo>> SearchUsersByFilterAsync(
+    Task<IReadOnlyList<LdapUserInfo>> SearchUsersByFilterAsync(
         string filter,
         LdapCredentials? ldapCredentials = null,
         string? searchBase = null,
@@ -246,10 +252,15 @@ public class LdapConfig
     public string SearchBase { get; set; } = null!;
     public string SearchFilter { get; set; } = null!;
     public string[]? Attributes { get; set; }
+    public int MaxResults { get; set; } = 1000;
 }
 ```
 
-### AdUserInfo 常用字段
+`IActiveDirectoryClient` 提供对应的同步方法：`ValidateUser`、`FindUser`、`GetUsers`、`SearchUsersByFilter` 和 `UserExists`，不返回 `Task`，也不接收 `CancellationToken`。
+
+提供者会在 Client 构造时生成独立的 `LdapConfig` 快照，包括 `Credentials` 和 `Attributes`。之后修改原始配置不会影响已有 Client；需要应用新配置时，应创建新的 Client。
+
+### LdapUserInfo 常用字段
 
 - `DisplayName`
 - `SamAccountName`
@@ -259,7 +270,19 @@ public class LdapConfig
 - `Department`
 - `Title`
 - `MemberOf`
+- `ProxyAddresses`
+- `OtherTelephone`
 - `Status`
+
+`MemberOf`、`ProxyAddresses` 和 `OtherTelephone` 均为字符串数组，因为 LDAP 可能为这些属性返回多个值。
+
+## 错误语义
+
+无效参数和配置会在使用前被拒绝。搜索操作中的连接、TLS、绑定和目录服务器故障会以异常形式向上传递；空结果仅表示查询已成功完成但没有匹配用户。在资料验证流程中，密码正确但身份不能唯一确定、资料不可读或不在搜索范围，也不会返回成功：`(false, null)`。不要用业务 `FindUser` 再查一次来补全认证。业务搜索仍保留自定义过滤器、模糊匹配和结果上限。
+
+只验密码请用 AD `IActiveDirectoryCredentialValidator.ValidateCredentials` 或 Novell `ILdapCredentialValidator.ValidateCredentialsAsync`。这条路径不要求固定域控、Who Am I 或资料读取权限，也不检查 OU 或组。需要 OU 限制或可信资料时，继续使用 `ValidateUser` / `ValidateUserAsync`，失败后不要退回只验密码。
+
+`LdapConfig.Security` 默认 `false`。AD 验密默认使用带签名和密封的 Negotiate。Novell 的用户密码和服务账号密码均须显式配置 `Security = true` 并信任 LDAPS 证书；`false` 只允许无密码匿名查询。
 
 ## 实现包
 

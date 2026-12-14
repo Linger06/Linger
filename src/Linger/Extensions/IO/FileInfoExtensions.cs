@@ -15,8 +15,22 @@ public static partial class FileInfoExtensions
     /// <param name="file">The file.</param>
     /// <param name="newName">The new name.</param>
     /// <returns>The renamed file.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="newName"/> is empty, whitespace, <c>.</c>, <c>..</c>, or contains a directory or root,
+    /// which would move the file out of its current directory.
+    /// </exception>
+    /// <exception cref="FileNotFoundException">The file does not exist.</exception>
     public static FileInfo Rename(this FileInfo file, string newName)
     {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newName);
+
+        // 只允许纯文件名：带目录、根路径或 "."、".." 的名称会让 Path.Combine 把文件移出原目录
+        if (newName != Path.GetFileName(newName) || newName is "." or "..")
+        {
+            throw new ArgumentException("The new name must be a file name without a directory or root.", nameof(newName));
+        }
+
         if (!file.Exists)
         {
             throw new FileNotFoundException("File not found.");
@@ -44,12 +58,17 @@ public static partial class FileInfoExtensions
     /// Changes the file's extension.
     /// </summary>
     /// <param name="file">The file.</param>
-    /// <param name="newExtension">The new extension.</param>
+    /// <param name="newExtension">The new extension. An empty string removes the extension.</param>
     /// <returns>The renamed file.</returns>
     public static FileInfo ChangeExtension(this FileInfo file, string newExtension)
     {
-        newExtension = newExtension.EnsureStartsWith(".");
+        if (newExtension != string.Empty)
+        {
+            newExtension = newExtension.EnsureStartsWith(".");
+        }
+
         var fileName = string.Concat(Path.GetFileNameWithoutExtension(file.FullName), newExtension);
+
         return file.Rename(fileName);
     }
 
@@ -72,7 +91,7 @@ public static partial class FileInfoExtensions
     /// <param name="consolidateExceptions">
     /// If set to <c>true</c>, exceptions are consolidated and the processing is not interrupted.
     /// </param>
-    public static void Delete(this IEnumerable<FileInfo> files, bool consolidateExceptions = true)
+    public static void Delete(this IEnumerable<FileInfo> files, bool consolidateExceptions)
     {
         _ = ExecuteFileBatch(
             files,
@@ -181,29 +200,6 @@ public static partial class FileInfoExtensions
             throw new AggregateException(aggregateMessage, exceptions);
 
         return results;
-    }
-
-    /// <summary>
-    /// Formats a byte count as a string for display (e.g., "1K", "1M", "1G").
-    /// </summary>
-    /// <param name="bytes">The byte count.</param>
-    /// <returns>A formatted string representing the byte count.</returns>
-    /// <example>
-    /// <code>
-    /// int size = 1024;
-    /// string formattedSize = size.ToFileSizeBytesString();
-    /// </code>
-    /// </example>
-    [Obsolete("Use FormatFileSize() for a consistent unit format. This API will be removed in 2.0.0.")]
-    public static string ToFileSizeBytesString(this int bytes)
-    {
-        return bytes switch
-        {
-            >= 1073741824 => (bytes / (double)1073741824).ToString("0", CultureInfo.InvariantCulture) + "G",
-            >= 1048576 => (bytes / (double)1048576).ToString("0", CultureInfo.InvariantCulture) + "M",
-            >= 1024 => (bytes / (double)1024).ToString("0", CultureInfo.InvariantCulture) + "K",
-            _ => bytes + "Bytes"
-        };
     }
 
     /// <summary>

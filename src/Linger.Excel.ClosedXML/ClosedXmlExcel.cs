@@ -13,8 +13,14 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
     // 添加基类要求的方法实现
     protected override XLWorkbook OpenWorkbook(Stream stream, CancellationToken cancellationToken)
     {
-        var memoryStream = CopyToMemoryStream(stream, cancellationToken);
-        return new XLWorkbook(memoryStream);
+        if (!stream.CanSeek)
+        {
+            var seekableStream = CopyToMemoryStream(stream, cancellationToken);
+            return new XLWorkbook(seekableStream);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return new XLWorkbook(stream);
     }
 
     protected override IXLWorksheet? GetWorksheet(XLWorkbook workbook, string? sheetName)
@@ -177,47 +183,61 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
     /// <summary>
     /// 将值写入Excel单元格并设置适当的格式
     /// </summary>
-    private void WriteValueToCell(IXLCell cell, object? value)
+    private void WriteValueToCell(IXLCell cell, object? value, Type declaredType)
     {
-        if (value == null || value is DBNull)
-        {
-            cell.Value = string.Empty;
-            return;
-        }
+        var cellValue = NormalizeExcelCellValue(value, declaredType);
 
-        // 根据值类型进行特殊处理
-        switch (value)
+        switch (cellValue.Kind)
         {
-            case DateTime dateTime:
-                cell.Value = dateTime;
-                cell.Style.DateFormat.Format = Options.StyleOptions.DataStyle.DateFormat; // 更新为新路径
+            case ExcelCellValueKind.Empty:
+                cell.Value = string.Empty;
+                return;
+            case ExcelCellValueKind.DateTime:
+                cell.Value = (DateTime)cellValue.Value!;
+                cell.Style.DateFormat.Format = Options.StyleOptions.DataStyle.DateFormat;
                 break;
-            case bool boolean:
-                cell.Value = boolean;
+            case ExcelCellValueKind.Boolean:
+                cell.Value = (bool)cellValue.Value!;
                 break;
-            case decimal decimalValue:
-                cell.Value = decimalValue;
-                cell.Style.NumberFormat.Format = Options.StyleOptions.DataStyle.DecimalFormat; // 更新为新路径
+            case ExcelCellValueKind.Decimal:
+                cell.Value = (double)cellValue.Value!;
+                cell.Style.NumberFormat.Format = Options.StyleOptions.DataStyle.DecimalFormat;
                 break;
-            case double doubleValue:
-                cell.Value = doubleValue;
-                cell.Style.NumberFormat.Format = doubleValue % 1 == 0 ? Options.StyleOptions.DataStyle.IntegerFormat : Options.StyleOptions.DataStyle.DecimalFormat; // 更新为新路径
+            case ExcelCellValueKind.Integer:
+                var integer = (long)cellValue.Value!;
+                if (!FitsSerializedPrecision(integer))
+                {
+                    cell.Value = integer.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    break;
+                }
+
+                cell.Value = integer;
+                cell.Style.NumberFormat.Format = Options.StyleOptions.DataStyle.IntegerFormat;
                 break;
-            case float floatValue:
-                cell.Value = floatValue;
-                cell.Style.NumberFormat.Format = floatValue % 1 == 0 ? Options.StyleOptions.DataStyle.IntegerFormat : Options.StyleOptions.DataStyle.DecimalFormat; // 更新为新路径
-                break;
-            case int or long or short or byte or sbyte or ushort or uint or ulong:
-                cell.Value = value.ToLongOrDefault();// Convert.ToInt64(value);
-                cell.Style.NumberFormat.Format = Options.StyleOptions.DataStyle.IntegerFormat; // 更新为新路径
-                break;
-            default:
-                cell.Value = value.ToString();
+            case ExcelCellValueKind.Text:
+                cell.Value = (string)cellValue.Value!;
                 break;
         }
 
         // 应用边框
         DrawBorder(cell);
+    }
+
+    private static bool FitsSerializedPrecision(long value)
+    {
+        // ClosedXML 序列化数值时保留 15 位有效数字；末尾的零不占用有效位数。
+        const long maxSignificand = 999_999_999_999_999;
+        while (value is < -maxSignificand or > maxSignificand)
+        {
+            if (value % 10 != 0)
+            {
+                return false;
+            }
+
+            value /= 10;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -345,45 +365,17 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
     /// </remarks>
     protected override void ProcessDataRows(IXLWorksheet worksheet, DataTable dataTable, int startRowIndex)
     {
-        if (ShouldUseBatchWrite(dataTable.Rows.Count))
+        var nextRow = startRowIndex + 2;
+        foreach (var sourceRow in GetExportRows(dataTable))
         {
-            Logger.LogDebug("使用分批处理导出 {Count} 行数据", dataTable.Rows.Count);
-
-            for (var batchStart = 0; batchStart < dataTable.Rows.Count; batchStart += Options.BatchSize)
+            var rowIndex = nextRow++;
+            for (var columnIndex = 0; columnIndex < dataTable.Columns.Count; columnIndex++)
             {
-                var batchSize = GetBatchSize(dataTable.Rows.Count - batchStart);
-                var cellValues = new object?[batchSize, dataTable.Columns.Count];
-
-                Parallel.For(0, batchSize, batchOffset =>
-                {
-                    var rowIndex = batchStart + batchOffset;
-                    for (var columnIndex = 0; columnIndex < dataTable.Columns.Count; columnIndex++)
-                    {
-                        cellValues[batchOffset, columnIndex] = dataTable.Rows[rowIndex][columnIndex];
-                    }
-                });
-
-                for (var batchOffset = 0; batchOffset < batchSize; batchOffset++)
-                {
-                    var rowIndex = batchStart + batchOffset;
-                    for (var columnIndex = 0; columnIndex < dataTable.Columns.Count; columnIndex++)
-                    {
-                        var cell = worksheet.Cell(startRowIndex + rowIndex + 2, columnIndex + 1);
-                        WriteValueToCell(cell, cellValues[batchOffset, columnIndex]);
-                    }
-                }
-            }
-        }
-        else
-        {
-            // 顺序处理小数据集
-            for (var i = 0; i < dataTable.Rows.Count; i++)
-            {
-                for (var j = 0; j < dataTable.Columns.Count; j++)
-                {
-                    var cell = worksheet.Cell(startRowIndex + i + 2, j + 1);
-                    WriteValueToCell(cell, dataTable.Rows[i][j]);
-                }
+                var cell = worksheet.Cell(rowIndex, columnIndex + 1);
+                WriteValueToCell(
+                    cell,
+                    sourceRow[columnIndex],
+                    dataTable.Columns[columnIndex].DataType);
             }
         }
     }
@@ -407,45 +399,30 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
     {
         var exportProperties = GetExportProperties(properties);
 
-        if (ShouldUseBatchWrite(list.Count))
+        for (var rowIndex = 0; rowIndex < list.Count; rowIndex++)
         {
-            Logger.LogDebug("使用分批处理导出 {Count} 条记录", list.Count);
-
-            for (var batchStart = 0; batchStart < list.Count; batchStart += Options.BatchSize)
+            for (var columnIndex = 0; columnIndex < exportProperties.Length; columnIndex++)
             {
-                var batchSize = GetBatchSize(list.Count - batchStart);
-                var cellValues = new object?[batchSize, exportProperties.Length];
-
-                Parallel.For(0, batchSize, batchOffset =>
-                {
-                    var rowIndex = batchStart + batchOffset;
-                    for (var columnIndex = 0; columnIndex < exportProperties.Length; columnIndex++)
-                    {
-                        cellValues[batchOffset, columnIndex] = exportProperties[columnIndex].GetValue(list[rowIndex]);
-                    }
-                });
-
-                for (var batchOffset = 0; batchOffset < batchSize; batchOffset++)
-                {
-                    var rowIndex = batchStart + batchOffset;
-                    for (var columnIndex = 0; columnIndex < exportProperties.Length; columnIndex++)
-                    {
-                        var cell = worksheet.Cell(startRowIndex + rowIndex + 2, columnIndex + 1);
-                        WriteValueToCell(cell, cellValues[batchOffset, columnIndex]);
-                    }
-                }
+                var cell = worksheet.Cell(startRowIndex + rowIndex + 2, columnIndex + 1);
+                var property = exportProperties[columnIndex];
+                WriteValueToCell(cell, property.GetValue(list[rowIndex]), property.PropertyType);
             }
         }
-        else
+    }
+
+    /// <summary>
+    /// 使用显式列定义直接写入集合数据行。
+    /// </summary>
+    protected override void ProcessCollectionRows<T>(IXLWorksheet worksheet, IReadOnlyList<T> items,
+        IReadOnlyList<ExcelExportColumn<T>> columns, int startRowIndex)
+    {
+        for (var rowIndex = 0; rowIndex < items.Count; rowIndex++)
         {
-            // 顺序处理小数据集
-            for (var i = 0; i < list.Count; i++)
+            for (var columnIndex = 0; columnIndex < columns.Count; columnIndex++)
             {
-                for (var j = 0; j < exportProperties.Length; j++)
-                {
-                    var cell = worksheet.Cell(startRowIndex + i + 2, j + 1);
-                    WriteValueToCell(cell, exportProperties[j].GetValue(list[i]));
-                }
+                var cell = worksheet.Cell(startRowIndex + rowIndex + 2, columnIndex + 1);
+                var column = columns[columnIndex];
+                WriteValueToCell(cell, GetExportValue(column, items[rowIndex]), column.DataType);
             }
         }
     }
@@ -479,13 +456,11 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
     }
 
     /// <summary>
-    /// 保存工作簿到内存流
+    /// 将工作簿写入目标流。
     /// </summary>
-    protected override MemoryStream SaveWorkbookToStream(XLWorkbook workbook)
+    protected override void WriteWorkbook(XLWorkbook workbook, Stream destination)
     {
-        var ms = new MemoryStream();
-        workbook.SaveAs(ms);
-        ms.Position = 0;
-        return ms;
+        ArgumentNullException.ThrowIfNull(destination);
+        workbook.SaveAs(destination);
     }
 }

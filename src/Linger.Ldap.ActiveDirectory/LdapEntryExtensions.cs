@@ -1,7 +1,5 @@
 using System.DirectoryServices;
-using System.DirectoryServices.AccountManagement;
 using System.Globalization;
-using Linger.Extensions.Core;
 #if NET5_0_OR_GREATER
 using System.Runtime.Versioning;
 #endif
@@ -13,421 +11,204 @@ namespace Linger.Ldap.ActiveDirectory;
 #if NET5_0_OR_GREATER
 [SupportedOSPlatform("windows")]
 #endif
-public static class LdapEntryExtensions
+internal static class LdapEntryExtensions
 {
-    /// <summary>
-    /// Converts a UserPrincipal to an AdUserInfo object
-    /// </summary>
-    /// <param name="userPrincipal">The UserPrincipal to convert</param>
-    /// <returns>An AdUserInfo object or null if input is null</returns>
-    public static AdUserInfo? ToAdUser(this UserPrincipal userPrincipal)
+    internal static List<LdapUserInfo> ToLdapUsersInfo(this SearchResultCollection resultCollection)
     {
-        if (userPrincipal is null) return null;
-
-        if (userPrincipal.GetUnderlyingObject() is not DirectoryEntry directoryEntry) return null;
-
-        var userInfo = new AdUserInfo
-        {
-            // 基本标识信息 - 优先使用 UserPrincipal 中的属性
-            SamAccountName = userPrincipal.SamAccountName,
-            DisplayName = userPrincipal.DisplayName,
-            Upn = userPrincipal.UserPrincipalName,
-            Name = userPrincipal.Name,
-            Dn = userPrincipal.DistinguishedName,
-
-            // 个人信息 - 优先使用 UserPrincipal 中的属性
-            FirstName = userPrincipal.GivenName,
-            LastName = userPrincipal.Surname,
-            Description = userPrincipal.Description
-        };
-
-        // 使用 DirectoryEntry 填充其余属性
-        MapContactInfo(userInfo, directoryEntry);
-        MapOrganizationInfo(userInfo, directoryEntry);
-        MapAddressInfo(userInfo, directoryEntry);
-        MapSystemInfo(userInfo, directoryEntry);
-
-        // 安全信息使用 UserPrincipal 特有的方法
-        MapSpecialUserPrincipalProperties(userInfo, userPrincipal);
-
-        return userInfo;
-    }
-
-    private static void MapSpecialUserPrincipalProperties(AdUserInfo userInfo, UserPrincipal user)
-    {
-        // 处理只能从 UserPrincipal 获取的属性
-        userInfo.Status = GetUserStatus(user);
-        userInfo.PwdLastSet = user.LastPasswordSet?.ToString(CultureInfo.InvariantCulture);
-        userInfo.PwdExpirationLeftDays = GetPasswordExpirationDays(user);
-        userInfo.AccountExpires = user.AccountExpirationDate?.ToString(CultureInfo.InvariantCulture);
-    }
-
-    private static string? GetPropertyValue(DirectoryEntry entry, string propertyName)
-    {
-        try
-        {
-            return entry.Properties[propertyName].Value?.ToString();
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static string? GetMultiValueProperty(DirectoryEntry entry, string propertyName, string separator)
-    {
-        try
-        {
-            var prop = entry.Properties[propertyName];
-            if (prop.Count == 0) return null;
-
-            var values = new List<string>();
-            foreach (var value in prop)
-            {
-                if (value?.ToString() is { } strValue)
-                {
-                    values.Add(strValue);
-                }
-            }
-
-            return values.Count > 0 ? string.Join(separator, values) : null;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static string[]? GetMemberOf(DirectoryEntry entry)
-    {
-        try
-        {
-            var memberOf = entry.Properties[LdapUserType.MemberOf];
-            return memberOf.Count > 0 ? memberOf.Cast<string>().ToArray() : null;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static string GetUserStatus(UserPrincipal user)
-    {
-        try
-        {
-            if (user.IsAccountLockedOut()) return AccountStatus.Locked;
-            if (!user.Enabled.GetValueOrDefault(true)) return AccountStatus.Disabled;
-            if (user.AccountExpirationDate <= DateTime.Now) return AccountStatus.Expired;
-            return AccountStatus.Enabled;
-        }
-        catch
-        {
-            return AccountStatus.Unknown;
-        }
-    }
-
-    private static string? GetPasswordExpirationDays(UserPrincipal user)
-    {
-        try
-        {
-            if (user.PasswordNeverExpires) return null;
-
-            var lastSet = user.LastPasswordSet;
-            if (!lastSet.HasValue) return null;
-
-            // 获取域控制器的 DirectoryEntry
-            using var de = user.Context.ConnectedServer is not null
-                ? new DirectoryEntry($"LDAP://{user.Context.ConnectedServer}")
-                : new DirectoryEntry();
-
-            // 获取最大密码期限（以 100 纳秒为单位的负值）
-            var maxPwdAge = (long?)de.Properties["maxPwdAge"].Value;
-            if (!maxPwdAge.HasValue || maxPwdAge.Value == 0) return null;
-
-            // 转换为天数（去掉负号并转换为天数）
-            // 使用decimal确保精确计算
-            const decimal TicksPerDay = 864000000000M; // 24 * 60 * 60 * 10000000 (一天的 100 纳秒数)
-            var maxPwdAgeDays = Math.Abs(maxPwdAge.Value) / TicksPerDay;
-
-            // 计算剩余天数
-            var expirationDate = lastSet.Value.AddDays((double)maxPwdAgeDays);
-            var daysLeft = (expirationDate - DateTime.Now).Days;
-
-            return daysLeft.ToString(CultureInfo.InvariantCulture);
-        }
-        catch (Exception)
-        {
-            // 如果无法获取密码过期信息，返回null
-            return null;
-        }
-    }
-
-    public static List<AdUserInfo> ToAdUsersInfo(this SearchResultCollection resultCollection)
-    {
-        var userList = new List<AdUserInfo>();
+        var userList = new List<LdapUserInfo>();
 
         foreach (SearchResult result in resultCollection)
         {
-            using var entry = new DirectoryEntry(result.Path);
-            var userInfo = entry.ToAdUserInfo();
+            var userInfo = CreateUserInfo(
+                propertyName => GetPropertyValue(result, propertyName),
+                propertyName => GetPropertyValues(result, propertyName));
+            MapSearchResultSecurityInfo(userInfo, result);
             userList.Add(userInfo);
         }
 
         return userList;
     }
 
-    public static AdUserInfo ToAdUserInfo(this DirectoryEntry entry)
+    private static string? GetPropertyValue(SearchResult result, string propertyName)
     {
-        var userInfo = new AdUserInfo();
+        var values = result.Properties[propertyName];
 
-        // 基本标识信息
-        MapIdentificationInfo(userInfo, entry);
-
-        // 个人信息
-        MapPersonalInfo(userInfo, entry);
-
-        // 联系信息
-        MapContactInfo(userInfo, entry);
-
-        // 组织信息
-        MapOrganizationInfo(userInfo, entry);
-
-        // 地址信息
-        MapAddressInfo(userInfo, entry);
-
-        // 系统信息
-        MapSystemInfo(userInfo, entry);
-
-        // 安全信息
-        MapSecurityInfo(userInfo, entry);
-
-        return userInfo;
+        return values.Count > 0 ? values[0]?.ToString() : null;
     }
 
-    private static void MapIdentificationInfo(AdUserInfo userInfo, DirectoryEntry entry)
+    private static string[]? GetPropertyValues(SearchResult result, string propertyName)
     {
-        userInfo.SamAccountName = GetPropertyValue(entry, LdapUserType.SamAccountName);
-        userInfo.DisplayName = GetPropertyValue(entry, LdapUserType.DisplayName);
-        userInfo.Upn = GetPropertyValue(entry, LdapUserType.Upn);
-        userInfo.Name = GetPropertyValue(entry, LdapUserType.Name);
-        userInfo.Dn = GetPropertyValue(entry, LdapUserType.Dn);
+        var values = result.Properties[propertyName];
+        if (values.Count == 0)
+        {
+            return null;
+        }
+
+        return values
+            .Cast<object>()
+            .Select(value => value.ToString())
+            .Where(value => value is not null)
+            .Cast<string>()
+            .ToArray();
     }
 
-    private static void MapPersonalInfo(AdUserInfo userInfo, DirectoryEntry entry)
+    private static void MapSearchResultSecurityInfo(LdapUserInfo userInfo, SearchResult result)
     {
-        userInfo.FirstName = GetPropertyValue(entry, LdapUserType.FirstName);
-        userInfo.LastName = GetPropertyValue(entry, LdapUserType.LastName);
-        userInfo.Description = GetPropertyValue(entry, LdapUserType.Description);
-        userInfo.Initials = GetPropertyValue(entry, LdapUserType.Initials);
+        var userAccountControlValue = GetPropertyValue(result, LdapUserType.UserAccountControl);
+        if (!int.TryParse(userAccountControlValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var userAccountControl))
+        {
+            SetDefaultSecurityInfo(userInfo);
+            return;
+        }
+
+        var isDisabled = IsAccountDisabled(userAccountControl);
+        var accountExpires = GetAccountExpirationDate(GetPropertyValue(result, LdapUserType.AccountExpires) ?? string.Empty);
+        var isExpired = accountExpires?.Date <= DateTime.Now.Date;
+        userInfo.Status = GetAccountStatus(isDisabled, isLocked: false, isExpired);
+        userInfo.AccountExpires = accountExpires?.ToString(CultureInfo.InvariantCulture);
+
+        var pwdLastSet = GetPropertyValue(result, LdapUserType.PwdLastSet);
+        var lastSetValue = SetPwdLastSet(userInfo, pwdLastSet);
+        if (lastSetValue is null)
+        {
+            userInfo.PwdExpirationLeftDays = PasswordStatus.Unknown;
+            return;
+        }
+
+        userInfo.PwdExpirationLeftDays = (userAccountControl & UserAccountControl.PasswordNeverExpires) != 0
+            ? PasswordStatus.NeverExpires
+            : PasswordStatus.UnableToCalculate;
     }
 
-    private static void MapContactInfo(AdUserInfo userInfo, DirectoryEntry entry)
+    /// <summary>
+    /// Parses the raw pwdLastSet value into <see cref="LdapUserInfo.PwdLastSet"/>.
+    /// Returns the parsed file-time value, or null when it could not be interpreted.
+    /// </summary>
+    private static long? SetPwdLastSet(LdapUserInfo userInfo, string? pwdLastSet)
     {
-        // 电子邮件相关
-        userInfo.Email = GetPropertyValue(entry, LdapUserType.Email);
-        userInfo.LyncAddress = GetPropertyValue(entry, LdapUserType.LyncAddress);
-        userInfo.ProxyAddresses = GetMultiValueProperty(entry, LdapUserType.ProxyAddresses, " ^ ");
-        userInfo.WebPage = GetPropertyValue(entry, LdapUserType.WebPage);
+        if (pwdLastSet is null)
+        {
+            userInfo.PwdLastSet = PasswordStatus.Unknown;
+            return null;
+        }
 
-        // 电话号码
-        userInfo.TelephoneNumber = GetPropertyValue(entry, LdapUserType.TelephoneNumber);
-        userInfo.Mobile = GetPropertyValue(entry, LdapUserType.Mobile);
-        userInfo.HomePhone = GetPropertyValue(entry, LdapUserType.HomePhone);
-        userInfo.Pager = GetPropertyValue(entry, LdapUserType.Pager);
-        userInfo.Fax = GetPropertyValue(entry, LdapUserType.Fax);
-        userInfo.IpPhone = GetPropertyValue(entry, LdapUserType.IpPhone);
-        userInfo.OtherTelephone = GetMultiValueProperty(entry, LdapUserType.OtherTelephone, "^");
+        if (!long.TryParse(pwdLastSet, NumberStyles.Integer, CultureInfo.InvariantCulture, out var lastSetValue))
+        {
+            userInfo.PwdLastSet = PasswordStatus.InvalidFormat;
+            return null;
+        }
+
+        if (lastSetValue == 0)
+        {
+            userInfo.PwdLastSet = PasswordStatus.NeverChanged;
+            return lastSetValue;
+        }
+
+        try
+        {
+            userInfo.PwdLastSet = DateTime.FromFileTime(lastSetValue).ToString(CultureInfo.InvariantCulture);
+            return lastSetValue;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            userInfo.PwdLastSet = PasswordStatus.InvalidFormat;
+            return null;
+        }
     }
 
-    private static void MapOrganizationInfo(AdUserInfo userInfo, DirectoryEntry entry)
+    private static LdapUserInfo CreateUserInfo(
+        Func<string, string?> getValue,
+        Func<string, string[]?> getValues)
     {
-        userInfo.Company = GetPropertyValue(entry, LdapUserType.Company);
-        userInfo.Department = GetPropertyValue(entry, LdapUserType.Department);
-        userInfo.Title = GetPropertyValue(entry, LdapUserType.Title);
-        userInfo.Manager = GetPropertyValue(entry, LdapUserType.Manager);
-        userInfo.EmployeeId = GetPropertyValue(entry, LdapUserType.EmployeeId);
-        userInfo.EmployeeNumber = GetPropertyValue(entry, LdapUserType.EmployeeNumber);
-        userInfo.Office = GetPropertyValue(entry, LdapUserType.Office);
-    }
+        var exMailboxDb = getValue(LdapUserType.ExMailboxDb);
+        var userInfo = new LdapUserInfo
+        {
+            SamAccountName = getValue(LdapUserType.SamAccountName),
+            DisplayName = getValue(LdapUserType.DisplayName),
+            Upn = getValue(LdapUserType.Upn),
+            Name = getValue(LdapUserType.Name),
+            Dn = getValue(LdapUserType.Dn),
+            FirstName = getValue(LdapUserType.FirstName),
+            LastName = getValue(LdapUserType.LastName),
+            Description = getValue(LdapUserType.Description),
+            Initials = getValue(LdapUserType.Initials),
+            Email = getValue(LdapUserType.Email),
+            LyncAddress = getValue(LdapUserType.LyncAddress),
+            ProxyAddresses = getValues(LdapUserType.ProxyAddresses),
+            WebPage = getValue(LdapUserType.WebPage),
+            TelephoneNumber = getValue(LdapUserType.TelephoneNumber),
+            Mobile = getValue(LdapUserType.Mobile),
+            HomePhone = getValue(LdapUserType.HomePhone),
+            Pager = getValue(LdapUserType.Pager),
+            Fax = getValue(LdapUserType.Fax),
+            IpPhone = getValue(LdapUserType.IpPhone),
+            OtherTelephone = getValues(LdapUserType.OtherTelephone),
+            Company = getValue(LdapUserType.Company),
+            Department = getValue(LdapUserType.Department),
+            Title = getValue(LdapUserType.Title),
+            Manager = getValue(LdapUserType.Manager),
+            EmployeeId = getValue(LdapUserType.EmployeeId),
+            EmployeeNumber = getValue(LdapUserType.EmployeeNumber),
+            Office = getValue(LdapUserType.Office),
+            Street = getValue(LdapUserType.Street),
+            PostOfficeBox = getValue(LdapUserType.PostOfficeBox),
+            City = getValue(LdapUserType.City),
+            State = getValue(LdapUserType.State),
+            PostalCode = getValue(LdapUserType.PostalCode),
+            Country = getValue(LdapUserType.Country),
+            UserWorkstations = getValue(LdapUserType.UserWorkstations),
+            ProfilePath = getValue(LdapUserType.ProfilePath),
+            HomeDrive = getValue(LdapUserType.HomeDrive),
+            HomeDirectory = getValue(LdapUserType.HomeDirectory),
+            ExMailboxDb = exMailboxDb,
+            ExtensionAttribute1 = getValue(LdapUserType.ExtensionAttribute1),
+            UserType = exMailboxDb is not null ? "UserMailbox" : "User",
+            MemberOf = getValues(LdapUserType.MemberOf)
+        };
 
-    private static void MapAddressInfo(AdUserInfo userInfo, DirectoryEntry entry)
-    {
-        userInfo.Street = GetPropertyValue(entry, LdapUserType.Street);
-        userInfo.PostOfficeBox = GetPropertyValue(entry, LdapUserType.PostOfficeBox);
-        userInfo.City = GetPropertyValue(entry, LdapUserType.City);
-        userInfo.State = GetPropertyValue(entry, LdapUserType.State);
-        userInfo.PostalCode = GetPropertyValue(entry, LdapUserType.PostalCode);
-        userInfo.Country = GetPropertyValue(entry, LdapUserType.Country);
-    }
-
-    private static void MapSystemInfo(AdUserInfo userInfo, DirectoryEntry entry)
-    {
-        userInfo.UserWorkstations = GetPropertyValue(entry, LdapUserType.UserWorkstations);
-        userInfo.ProfilePath = GetPropertyValue(entry, LdapUserType.ProfilePath);
-        userInfo.HomeDrive = GetPropertyValue(entry, LdapUserType.HomeDrive);
-        userInfo.HomeDirectory = GetPropertyValue(entry, LdapUserType.HomeDirectory);
-        userInfo.ExMailboxDb = GetPropertyValue(entry, LdapUserType.ExMailboxDb);
-        userInfo.ExtensionAttribute1 = GetPropertyValue(entry, LdapUserType.ExtensionAttribute1);
-        userInfo.UserType = GetPropertyValue(entry, LdapUserType.ExMailboxDb) is not null ? "UserMailbox" : "User";
-        userInfo.MemberOf = GetMemberOf(entry);    // 添加 MemberOf 属性映射
-
-        var createdDate = GetPropertyValue(entry, LdapUserType.WhenCreated);
-        if (createdDate is not null && DateTime.TryParse(createdDate, out var whenCreated))
+        var createdDate = getValue(LdapUserType.WhenCreated);
+        if (DateTime.TryParse(createdDate, out var whenCreated))
         {
             userInfo.WhenCreated = whenCreated.ToLocalTime();
         }
-    }
 
-    private static void MapSecurityInfo(AdUserInfo userInfo, DirectoryEntry entry)
-    {
-        try
-        {
-            var userAccountControlStr = GetPropertyValue(entry, LdapUserType.UserAccountControl);
-            if (userAccountControlStr is null || !int.TryParse(userAccountControlStr, out var userAccountControl))
-            {
-                SetDefaultSecurityInfo(userInfo);
-                return;
-            }
-
-            // 获取账户状态
-            var isDisabled = IsAccountDisabled(userAccountControl);
-            var isLocked = IsAccountLocked(entry);
-            var isExpired = IsAccountExpired(entry);
-            userInfo.Status = GetAccountStatus(isDisabled, isLocked, isExpired);
-
-            // 获取账户过期时间
-            userInfo.AccountExpires = GetAccountExpiresDate(entry);
-
-            // 获取密码相关信息
-            GetPasswordInfo(userInfo, entry, userAccountControl);
-        }
-        catch
-        {
-            SetDefaultSecurityInfo(userInfo);
-        }
+        return userInfo;
     }
 
     private static bool IsAccountDisabled(int userAccountControl) =>
         (userAccountControl & UserAccountControl.Disabled) != 0;
 
-    private static bool IsAccountLocked(DirectoryEntry entry)
-    {
-        try
-        {
-            var isAccountLocked = entry.InvokeGet("IsAccountLocked");
-            return isAccountLocked.ToBoolOrDefault();// Convert.ToBoolean(entry.InvokeGet("IsAccountLocked"));
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool IsAccountExpired(DirectoryEntry entry)
-    {
-        var expiresStr = GetPropertyValue(entry, LdapUserType.AccountExpires);
-        if (long.TryParse(expiresStr, out var expiresValue))
-        {
-            var expiresDate = GetAccountExpirationDate(expiresValue);
-            return expiresDate?.Date <= DateTime.Now.Date;
-        }
-        return false;
-    }
-
     private static string GetAccountStatus(bool isDisabled, bool isLocked, bool isExpired)
     {
         var status = new List<string>();
-        if (isDisabled) status.Add("Disabled");
-        if (isLocked) status.Add("Locked");
-        if (isExpired) status.Add("Expired");
-        return status.Count > 0 ? string.Join("&", status) : "Enabled";
+        if (isDisabled) status.Add(AccountStatus.Disabled);
+        if (isLocked) status.Add(AccountStatus.Locked);
+        if (isExpired) status.Add(AccountStatus.Expired);
+        return status.Count > 0 ? string.Join("&", status) : AccountStatus.Enabled;
     }
 
-    private static string? GetAccountExpiresDate(DirectoryEntry entry)
+    private static void SetDefaultSecurityInfo(LdapUserInfo userInfo)
     {
-        var expiresStr = GetPropertyValue(entry, LdapUserType.AccountExpires);
-        if (long.TryParse(expiresStr, out var expiresValue))
-        {
-            return GetAccountExpirationDate(expiresValue)?.ToString(CultureInfo.InvariantCulture);
-        }
-        return null;
-    }
-
-    private static void GetPasswordInfo(AdUserInfo userInfo, DirectoryEntry entry, int userAccountControl)
-    {
-        var pwdLastSet = GetPropertyValue(entry, LdapUserType.PwdLastSet);
-
-        if (pwdLastSet is null)
-        {
-            userInfo.PwdLastSet = PasswordStatus.Unknown;
-            userInfo.PwdExpirationLeftDays = PasswordStatus.Unknown;
-            return;
-        }
-
-        if (!long.TryParse(pwdLastSet, out var lastSetValue))
-        {
-            userInfo.PwdLastSet = PasswordStatus.InvalidFormat;
-            userInfo.PwdExpirationLeftDays = PasswordStatus.Unknown;
-            return;
-        }
-
-        userInfo.PwdLastSet = lastSetValue == 0
-            ? PasswordStatus.NeverChanged
-            : DateTime.FromFileTime(lastSetValue).ToString(CultureInfo.InvariantCulture);
-
-        userInfo.PwdExpirationLeftDays =
-            (userAccountControl & UserAccountControl.PasswordNeverExpires) != 0
-                ? PasswordStatus.NeverExpires
-                : GetPasswordExpirationInfo(entry, lastSetValue);
-    }
-
-    private static string GetPasswordExpirationInfo(DirectoryEntry entry, long lastSetValue)
-    {
-        if (lastSetValue == 0) return PasswordStatus.NeverChanged;
-
-        try
-        {
-            using var de = entry.Parent;
-            var maxPwdAge = (long?)de.Properties["maxPwdAge"].Value;
-
-            if (!maxPwdAge.HasValue) return PasswordStatus.NoExpirationPolicy;
-            if (maxPwdAge.Value == 0) return PasswordStatus.NoExpirationSet;
-            if (maxPwdAge.Value == TimeConstants.NeverExpiresFlag) return PasswordStatus.DomainPolicyNeverExpires;
-
-            var maxPwdDays = Math.Abs(maxPwdAge.Value) / TimeConstants.TicksPerDay;
-            var expirationDate = DateTime.FromFileTime(lastSetValue).AddDays((double)maxPwdDays);
-            var daysLeft = (expirationDate - DateTime.Now).Days;
-
-            return daysLeft >= 0
-                ? $"Expires in {daysLeft} days"
-                : $"Expired {Math.Abs(daysLeft)} days ago";
-        }
-        catch
-        {
-            return PasswordStatus.UnableToCalculate;
-        }
-    }
-
-    private static void SetDefaultSecurityInfo(AdUserInfo userInfo)
-    {
-        userInfo.Status = "Unknown";
-        userInfo.PwdLastSet = "Unknown";
-        userInfo.PwdExpirationLeftDays = "Unknown";
+        userInfo.Status = AccountStatus.Unknown;
+        userInfo.PwdLastSet = PasswordStatus.Unknown;
+        userInfo.PwdExpirationLeftDays = PasswordStatus.Unknown;
         userInfo.AccountExpires = null;
     }
 
-    private static DateTime? GetAccountExpirationDate(object accountExpiresValue)
+    private static DateTime? GetAccountExpirationDate(string accountExpiresValue)
     {
+        if (!long.TryParse(accountExpiresValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var accountExpiresLong)
+            || accountExpiresLong == 0
+            || accountExpiresLong == TimeConstants.NoExpiryDate)
+        {
+            return null;
+        }
+
         try
         {
-            var accountExpiresLong = accountExpiresValue.ToLongOrDefault();
-            if (accountExpiresLong == 0 || accountExpiresLong == TimeConstants.NoExpiryDate)
-            {
-                return null;
-            }
             return DateTime.FromFileTime(accountExpiresLong);
         }
-        catch
+        catch (ArgumentOutOfRangeException)
         {
             return null;
         }

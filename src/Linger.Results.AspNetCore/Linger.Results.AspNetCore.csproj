@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net9.0;net8.0;</TargetFrameworks>
-    <Version>1.6.4</Version>
+    <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;</TargetFrameworks>
 <Description>
       ASP.NET Core integration for Linger.Results library, providing extension methods to
       seamlessly convert Result objects to ActionResults with appropriate HTTP status codes.
@@ -19,9 +18,5 @@
 
   <ItemGroup>
 </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.301" />
-  </ItemGroup>
 
 </Project>

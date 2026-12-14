@@ -27,19 +27,13 @@ public static class ResultExtensions
         {
             if (success == StatusCodes.Status200OK)
             {
-                return new OkObjectResult(result);
+                return new OkResult();
             }
 
-            return new ObjectResult(result)
-            {
-                StatusCode = success
-            };
+            return new StatusCodeResult(success);
         }
 
-        return new ObjectResult(result.Errors)
-        {
-            StatusCode = failure
-        };
+        return CreateProblemDetailsResult(result.Errors, failure);
     }
 
     /// <summary>
@@ -69,55 +63,7 @@ public static class ResultExtensions
             };
         }
 
-        return new ObjectResult(result.Errors)
-        {
-            StatusCode = failure
-        };
-    }
-
-    /// <summary>
-    /// 将Result转换为ProblemDetails格式的ActionResult，可选指定失败时的状态码
-    /// </summary>
-    /// <param name="result">要转换的Result对象</param>
-    /// <param name="failureStatusCode">失败时返回的HTTP状态码，null时根据Result状态自动确定</param>
-    /// <returns>成功时返回200 OK，失败时返回ProblemDetails</returns>
-    public static ActionResult ToProblemDetails(this Result result, HttpStatusCode? failureStatusCode = null)
-    {
-        ArgumentNullException.ThrowIfNull(result);
-        if (result.IsSuccess)
-        {
-            return new OkObjectResult(result);
-        }
-
-        var failure = failureStatusCode.HasValue ? (int)failureStatusCode.Value : GetFailureStatusCode(result.Status);
-        var problemDetails = CreateProblemDetails(result.Errors, failure);
-        return new ObjectResult(problemDetails)
-        {
-            StatusCode = failure
-        };
-    }
-
-    /// <summary>
-    /// 将Result{T}转换为ProblemDetails格式的ActionResult，可选指定失败时的状态码
-    /// </summary>
-    /// <typeparam name="T">结果值的类型</typeparam>
-    /// <param name="result">要转换的Result{T}对象</param>
-    /// <param name="failureStatusCode">失败时返回的HTTP状态码，null时根据Result状态自动确定</param>
-    /// <returns>成功时返回200 OK和结果值，失败时返回ProblemDetails</returns>
-    public static ActionResult ToProblemDetails<T>(this Result<T> result, HttpStatusCode? failureStatusCode = null)
-    {
-        ArgumentNullException.ThrowIfNull(result);
-        if (result.IsSuccess)
-        {
-            return new OkObjectResult(result.Value);
-        }
-
-        var failure = failureStatusCode.HasValue ? (int)failureStatusCode.Value : GetFailureStatusCode(result.Status);
-        var problemDetails = CreateProblemDetails(result.Errors, failure);
-        return new ObjectResult(problemDetails)
-        {
-            StatusCode = failure
-        };
+        return CreateProblemDetailsResult(result.Errors, failure);
     }
 
     #region Minimal API Extensions
@@ -310,10 +256,17 @@ public static class ResultExtensions
     {
         return successStatusCode switch
         {
-            StatusCodes.Status200OK => Microsoft.AspNetCore.Http.Results.Ok(value),
             StatusCodes.Status201Created => Microsoft.AspNetCore.Http.Results.Created(string.Empty, value),
             StatusCodes.Status202Accepted => Microsoft.AspNetCore.Http.Results.Accepted(string.Empty, value),
             _ => Microsoft.AspNetCore.Http.Results.Json(value, statusCode: successStatusCode)
+        };
+    }
+
+    private static ObjectResult CreateProblemDetailsResult(IEnumerable<Error> errors, int statusCode)
+    {
+        return new ObjectResult(CreateProblemDetails(errors, statusCode))
+        {
+            StatusCode = statusCode
         };
     }
 
@@ -325,8 +278,18 @@ public static class ResultExtensions
     /// <returns>ProblemDetails对象</returns>
     private static ProblemDetails CreateProblemDetails(IEnumerable<Error> errors, int statusCode)
     {
+        // 所有服务器错误共用安全响应，不序列化应用提供的错误码或诊断文本。
+        if (statusCode is >= StatusCodes.Status500InternalServerError and < 600)
+        {
+            return new ProblemDetails
+            {
+                Status = statusCode,
+                Title = "Internal Server Error",
+                Detail = "An unexpected server error occurred. Please contact the administrator."
+            };
+        }
+
         var errorList = errors as IList<Error> ?? errors.ToList();
-        // 1. 根据状态码决定通用的 Title 与 Detail 默认说明
         var title = statusCode switch
         {
             StatusCodes.Status400BadRequest => "One or more validation errors occurred",
@@ -334,36 +297,21 @@ public static class ResultExtensions
             StatusCodes.Status403Forbidden => "Access forbidden",
             StatusCodes.Status404NotFound => "The requested resource was not found",
             StatusCodes.Status409Conflict => "A conflict occurred",
-            StatusCodes.Status500InternalServerError => "Internal Server Error",
             _ => "An error occurred"
         };
-        // 2. 优化 Detail 的逻辑。如果是 500 错误，展示安全提示并附带追踪 ID
-        string detail;
-        if (statusCode == StatusCodes.Status500InternalServerError)
-        {
-            // 生产环境安全提示，TraceIdentifier 会帮助开发人员在日志系统中瞬间定位堆栈
-            detail = $"An unexpected server error occurred. Please contact the administrator.";
-        }
-        else
-        {
-            // 4xx 业务错误时：如果只有一个错误，直接用它作为 Detail；如果有多个，用一句话概括，具体细节留给 errors 字典
-            detail = errorList.Count == 1
-                ? errorList[0].Message
-                : "Please refer to the errors property for additional details.";
-        }
+        var detail = errorList.Count == 1
+            ? errorList[0].Message
+            : "Please refer to the errors property for additional details.";
         var problemDetails = new ProblemDetails
         {
             Status = statusCode,
             Title = title,
             Detail = detail
         };
-        // 3. 核心改进：通过 GroupBy 将错误按 Code（字段名）分组，值转为 string[]
-        // 这不仅解决了 Key 重复引发的崩溃，还完美匹配了客户端的 Dictionary<string, string[]> 数据类型
-        if (errorList.Count > 0 && statusCode != StatusCodes.Status500InternalServerError)
+        if (errorList.Count > 0)
         {
             problemDetails.Extensions["errors"] = errorList
-                .Where(e => !string.IsNullOrWhiteSpace(e.Code))
-                .GroupBy(e => e.Code)
+                .GroupBy(e => e.Code ?? string.Empty)
                 .ToDictionary(
                     g => g.Key,
                     g => g.Select(e => e.Message).ToArray()

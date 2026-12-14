@@ -26,22 +26,57 @@ internal static class BaseDatabaseBehaviorTestSupport
 
 internal sealed class TestableBaseDatabase : BaseDatabase
 {
-    public TestableBaseDatabase(IProvider provider, string connectionString)
-        : base(provider, connectionString)
+    public TestableBaseDatabase(DbProviderFactory factory, string connectionString)
+        : base(factory, connectionString)
     {
+    }
+}
+
+internal sealed class RecordingDbProviderFactory : DbProviderFactory
+{
+    private readonly Func<DbCommand> _createCommand;
+    private readonly Func<DbConnection> _createConnection;
+
+    public RecordingDbProviderFactory(Func<DbCommand>? createCommand = null,
+        Func<DbConnection>? createConnection = null)
+    {
+        _createCommand = createCommand ?? (() => new RecordingDbCommand(0));
+        _createConnection = createConnection ?? (() => new RecordingDbConnection("Factory-Conn"));
+    }
+
+    public int CreateCommandCallCount { get; private set; }
+
+    public int CreateConnectionCallCount { get; private set; }
+
+    public override DbCommand CreateCommand()
+    {
+        CreateCommandCallCount++;
+        return _createCommand();
+    }
+
+    public override DbConnection CreateConnection()
+    {
+        CreateConnectionCallCount++;
+        return _createConnection();
     }
 }
 
 internal sealed class RecordingDbConnection : DbConnection
 {
+    private readonly Func<DbCommand> _createCommand;
     private ConnectionState _state = ConnectionState.Closed;
 
-    public RecordingDbConnection(string connectionString)
+    public RecordingDbConnection(string connectionString, Func<DbCommand>? createCommand = null)
     {
         ConnectionString = connectionString;
+        _createCommand = createCommand ?? (() => new RecordingDbCommand(0));
     }
 
     public int OpenCallCount { get; private set; }
+
+    public int CreateCommandCallCount { get; private set; }
+
+    public bool IsDisposed { get; private set; }
 
     public CancellationToken LastOpenCancellationToken { get; private set; }
 
@@ -85,7 +120,17 @@ internal sealed class RecordingDbConnection : DbConnection
 
     protected override DbCommand CreateDbCommand()
     {
-        return new RecordingDbCommand(0) { Connection = this };
+        CreateCommandCallCount++;
+        DbCommand command = _createCommand();
+        command.Connection = this;
+        return command;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        IsDisposed = true;
+        _state = ConnectionState.Closed;
+        base.Dispose(disposing);
     }
 }
 
@@ -133,6 +178,10 @@ internal sealed class RecordingDbCommand : DbCommand
     public int ExecuteReaderCallCount { get; private set; }
 
     public CommandBehavior? LastReaderBehavior { get; private set; }
+
+    public bool IsDisposed { get; private set; }
+
+    public int ParameterCount => _parameters.Count;
 
     protected override DbConnection? DbConnection { get; set; }
 
@@ -182,6 +231,12 @@ internal sealed class RecordingDbCommand : DbCommand
         var table = new DataTable();
         table.Columns.Add("Value", typeof(int));
         return table.CreateDataReader();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        IsDisposed = true;
+        base.Dispose(disposing);
     }
 }
 

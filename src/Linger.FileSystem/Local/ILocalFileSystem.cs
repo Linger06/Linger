@@ -1,39 +1,68 @@
+using System.Text;
+
 namespace Linger.FileSystem.Local;
 
 /// <summary>
-/// 本地文件系统接口，扩展了 <see cref="IFileSystemOperations"/> 和 <see cref="IBatchFileSystemOperations"/> 以提供本地文件系统特有的功能。
+/// 本地文件系统接口。元数据、流创建和删除使用同步 API；文件内容传输使用真实异步 I/O。
 /// </summary>
-public interface ILocalFileSystem : IFileSystemOperations, IBatchFileSystemOperations
+public interface ILocalFileSystem : IFileTransfer, ILocalBatchFileSystemOperations
 {
+    /// <summary>检查本地文件是否存在。</summary>
+    /// <param name="filePath">相对于根目录或位于根目录内的绝对路径。</param>
+    /// <returns>文件存在时返回 <see langword="true"/>。</returns>
+    bool FileExists(string filePath);
+
+    /// <summary>检查本地目录是否存在。</summary>
+    /// <param name="directoryPath">相对于根目录或位于根目录内的绝对路径。</param>
+    /// <returns>目录存在时返回 <see langword="true"/>。</returns>
+    bool DirectoryExists(string directoryPath);
+
+    /// <summary>确保本地目录存在。</summary>
+    /// <param name="directoryPath">相对于根目录或位于根目录内的绝对路径。</param>
+    void CreateDirectoryIfNotExists(string directoryPath);
+
+    /// <summary>在本地文件存在时将其删除。</summary>
+    /// <param name="filePath">相对于根目录或位于根目录内的绝对路径。</param>
+    void DeleteFileIfExists(string filePath);
+
+    /// <summary>同步打开本地文件并返回支持异步读取的流。</summary>
+    /// <param name="filePath">相对于根目录或位于根目录内的绝对路径。</param>
+    /// <returns>可读文件流。</returns>
+    Stream OpenRead(string filePath);
+
+    /// <summary>同步打开或创建本地文件并返回支持异步写入的流。</summary>
+    /// <param name="filePath">相对于根目录或位于根目录内的绝对路径。</param>
+    /// <param name="overwrite">是否覆盖已有文件。</param>
+    /// <returns>可写文件流。</returns>
+    Stream OpenWrite(string filePath, bool overwrite = false);
+
+    /// <summary>同步创建本地文本读取器。</summary>
+    /// <param name="filePath">相对于根目录或位于根目录内的绝对路径。</param>
+    /// <param name="encoding">文本编码；为 <see langword="null"/> 时使用配置的默认编码。</param>
+    /// <returns>文本读取器。</returns>
+    StreamReader GetReader(string filePath, Encoding? encoding = null);
+
+    /// <summary>同步创建本地文本写入器。</summary>
+    /// <param name="filePath">相对于根目录或位于根目录内的绝对路径。</param>
+    /// <param name="overwrite">是否覆盖已有文件。</param>
+    /// <param name="encoding">文本编码；为 <see langword="null"/> 时使用配置的默认编码。</param>
+    /// <returns>文本写入器。</returns>
+    StreamWriter GetWriter(string filePath, bool overwrite = false, Encoding? encoding = null);
+
+    /// <summary>获取本地文件大小。</summary>
+    /// <param name="filePath">相对于根目录或位于根目录内的绝对路径。</param>
+    /// <returns>文件字节数；文件不存在时返回 <see langword="null"/>。</returns>
+    long? GetFileSize(string filePath);
+
+    /// <summary>删除本地文件并返回操作结果。</summary>
+    /// <param name="filePath">相对于根目录或位于根目录内的绝对路径。</param>
+    /// <returns>文件操作结果。</returns>
+    FileOperationResult Delete(string filePath);
+
     /// <summary>
     /// 获取根目录路径。
     /// </summary>
     string RootDirectoryPath { get; }
-
-    /// <summary>
-    /// 检查根目录是否存在。
-    /// </summary>
-    /// <returns>如果根目录存在，则为 <c>true</c>；否则为 <c>false</c>。</returns>
-    bool Exists();
-
-    /// <summary>
-    /// 异步检查根目录是否存在。
-    /// </summary>
-    /// <param name="cancellationToken">用于取消操作的令牌。</param>
-    /// <returns>表示异步操作的任务，任务结果为 <c>true</c> 表示根目录存在；否则为 <c>false</c>。</returns>
-    Task<bool> ExistsAsync(CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// 如果根目录不存在则创建它。
-    /// </summary>
-    void CreateIfNotExists();
-
-    /// <summary>
-    /// 异步创建根目录（如果不存在）。
-    /// </summary>
-    /// <param name="cancellationToken">用于取消操作的令牌。</param>
-    /// <returns>表示异步操作的任务。</returns>
-    Task CreateIfNotExistsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 上传流到本地文件系统，支持多种命名规则和冲突处理策略。
@@ -47,7 +76,17 @@ public interface ILocalFileSystem : IFileSystemOperations, IBatchFileSystemOpera
     /// <param name="useSequencedName">文件冲突时是否使用序号命名。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>上传结果信息。</returns>
-    Task<UploadedInfo> UploadAsync(
+    /// <example>
+    /// <code>
+    /// using var stream = File.OpenRead("avatar.png");
+    /// var result = await fileSystem.UploadWithNamingAsync(
+    ///     stream,
+    ///     "avatar.png",
+    ///     "users",
+    ///     namingRule: NamingRule.Uuid);
+    /// </code>
+    /// </example>
+    Task<UploadedInfo> UploadWithNamingAsync(
         Stream inputStream,
         string sourceFileName,
         string containerName = "",
@@ -56,4 +95,5 @@ public interface ILocalFileSystem : IFileSystemOperations, IBatchFileSystemOpera
         bool? overwrite = null,
         bool? useSequencedName = null,
         CancellationToken cancellationToken = default);
+
 }

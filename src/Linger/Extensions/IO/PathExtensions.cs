@@ -102,6 +102,7 @@ public static partial class PathExtensions
 
         return false;
     }
+
     /// <summary>
     /// Returns true when the requested local file-system entry exists and the path is valid.
     /// </summary>
@@ -128,4 +129,5 @@ public static partial class PathExtensions
             return false;
         }
     }
+
 }

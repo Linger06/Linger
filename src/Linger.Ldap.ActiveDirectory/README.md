@@ -1,18 +1,21 @@
 # Linger.Ldap.ActiveDirectory
 
+> Breaking changes and 2.0 migration notes are documented in the [Linger migration guide](../Linger/MIGRATION.md).
+
 An Active Directory focused LDAP client implementation based on System.DirectoryServices.
 
 ## Features
 
 - Active Directory user authentication and validation
-- Async user lookup and search APIs
+- Synchronous user lookup and search APIs matching the underlying Windows provider
 - OU-scoped search support via `searchBase`
 - Optional `Attributes` projection to limit returned fields
 - LDAPS support via `LdapConfig.Security`
-- Configurable `SearchFilter` for `FindUserAsync` and `GetUsersAsync`
-- Cross-provider advanced query via `ILdap.SearchUsersByFilterAsync`
+- Configurable `SearchFilter` for `FindUser` and `GetUsers`
+- Advanced query via `IActiveDirectoryClient.SearchUsersByFilter`
 - Optional domain controller auto-discovery when `LdapConfig.Url` is empty
-- Convenience constructor overloads (`new Ldap()` / `new Ldap(logger)`) for auto-filling defaults (especially `SearchBase`)
+- Parameterless construction for the current Windows domain
+- Configurable `MaxResults` limit for each query
 
 ## Supported Frameworks
 
@@ -35,11 +38,12 @@ using Linger.Ldap.Contracts;
 
 var config = new LdapConfig
 {
-    Url = "example.com",
+    Url = "dc01.example.com",
     Domain = "example",
     SearchBase = "DC=example,DC=com",
     SearchFilter = "(&(objectClass=user)(sAMAccountName={0}))",
     Security = true,
+    MaxResults = 1000,
     Credentials = new LdapCredentials
     {
         BindDn = "serviceAccount",
@@ -55,26 +59,25 @@ var config = new LdapConfig
     ]
 };
 
-var ldap = new Ldap(config);
+var ldap = new AdLdapClient(config);
 ```
 
-### Convenience Creation with Auto Defaults
+For the current Windows domain, configuration is optional:
 
 ```csharp
-var ldap = new Ldap();
-
-// With custom logger
-var ldapWithLogger = new Ldap(logger);
+var ldap = new AdLdapClient();
 ```
 
-When `SearchBase` is empty, the convenience constructor overloads infer it from `Domain` (for example, `example.com` -> `DC=example,DC=com`) and then fall back to the current domain distinguished name.
+The parameterless constructor performs no network I/O. It uses the current Windows identity and discovers a domain controller when the first LDAP operation starts.
+
+For dependency injection, register `LdapConfig` with `services.Configure<LdapConfig>(...)` and `AdLdapClient` as the `IActiveDirectoryClient` implementation. The client consumes `IOptions<LdapConfig>` directly.
 
 ## Usage
 
 ### Validate User Credentials
 
 ```csharp
-var (isValid, userInfo) = await ldap.ValidateUserAsync("alice", "Password123!");
+var (isValid, userInfo) = ldap.ValidateUser("alice", "Password123!");
 
 if (isValid && userInfo is not null)
 {
@@ -83,10 +86,18 @@ if (isValid && userInfo is not null)
 }
 ```
 
+For the `ValidateUser` profile check only, set `Url` to one controller’s actual DNS hostname (e.g. `dc01.example.com`) or leave it empty for discovery; do not use a domain name, IP, alias or load balancer. The search identity must be able to read the default domain SID, user `objectSid` and `msDS-PrincipalName`. On that controller and within the requested OU, the client resolves a unique account, validates its qualified name via ADSI Negotiate, then reads the profile by the original SID and account. Neither identity search follows referrals.
+
+For profile validation a correct password alone is insufficient. An unresolved, ambiguous, unreadable or out-of-scope identity does not authenticate: `(false, null)`. Do not retry via a business lookup to obtain an authenticated profile. Business queries retain their configured filters, wildcard searches and result limits.
+
+For password-only checks use AD `IActiveDirectoryCredentialValidator.ValidateCredentials` or Novell `ILdapCredentialValidator.ValidateCredentialsAsync`. Neither requires a pinned controller, Who Am I, or profile read access, and neither checks OU or group membership. For OU restrictions or a verified profile, keep `ValidateUser` / `ValidateUserAsync`; never fall back to password-only validation on failure.
+
+`LdapConfig.Security` defaults to `false`. AD validates with signed and sealed Negotiate by default. Novell requires explicit `Security = true` and a trusted LDAPS certificate for all user and service-account password binds. With `false` it only allows passwordless anonymous queries.
+
 ### Find a Single User
 
 ```csharp
-var user = await ldap.FindUserAsync("alice");
+var user = ldap.FindUser("alice");
 
 if (user is not null)
 {
@@ -98,7 +109,7 @@ if (user is not null)
 ### Search Users
 
 ```csharp
-var users = await ldap.GetUsersAsync("alice");
+var users = ldap.GetUsers("alice");
 
 foreach (var item in users)
 {
@@ -115,49 +126,48 @@ var customCreds = new LdapCredentials
     BindCredentials = "ReadonlyPassword123!"
 };
 
-var usersInOu = await ldap.GetUsersAsync(
+var usersInOu = ldap.GetUsers(
     "alice",
     ldapCredentials: customCreds,
     searchBase: "OU=Sales,DC=example,DC=com");
 ```
 
-### Advanced Filter Search (Cross-Provider)
+### Advanced Filter Search
 
 ```csharp
-ILdap ldapContract = ldap;
+IActiveDirectoryClient ldapContract = ldap;
 
-var users = await ldapContract.SearchUsersByFilterAsync(
+var users = ldapContract.SearchUsersByFilter(
     "(&(objectClass=person)(department=IT)(mail=*))",
     searchBase: "DC=example,DC=com");
-```
-
-### Active Directory Specific: Get DirectoryEntry
-
-```csharp
-using var entry = ldap.GetEntryByUsername("alice");
-var nativeObject = entry.NativeObject;
-var properties = entry.Properties;
 ```
 
 ## Notes
 
 - This implementation is intended for Windows environments using `System.DirectoryServices`.
 - In .NET 5+, the implementation is marked with `[SupportedOSPlatform("windows")]`.
-- When `Security = true`, the client uses LDAPS (`LDAPS://`) and secure bind options.
-- `SearchFilter` is used by both `FindUserAsync` and `GetUsersAsync`; using `{0}` placeholder is recommended.
-- `SearchUsersByFilterAsync` provides provider-agnostic advanced raw-filter queries.
+- When `Security = true`, the client enables `AuthenticationTypes.SecureSocketsLayer` on the ADSI connection.
+- `SearchFilter` is used by both `FindUser` and `GetUsers`; using `{0}` placeholder is recommended.
+- `SearchUsersByFilter` provides raw-filter queries for Active Directory.
+- Blank usernames and raw filters are rejected to prevent accidental full-directory searches.
+- Operations are synchronous because `System.DirectoryServices` does not provide asynchronous search APIs.
 - If `SearchFilter` format is invalid, the implementation falls back to a default user filter.
 - Input value in user search is escaped before building LDAP filter to reduce malformed/injection risk.
 - Bind username normalization supports existing `domain\\user`, UPN (`user@domain`), and full DN forms.
 - If `LdapConfig.Url` is empty, Active Directory provider attempts domain controller auto-discovery.
-- Convenience constructor overloads can auto-fill missing `Domain` and `SearchBase` defaults.
+- The parameterless constructor leaves `SearchBase` empty and searches from the discovered server root. `SearchBase` is not inferred; use configured construction to restrict the search scope.
+- `MaxResults` must be greater than zero and limits each query; the default is `1000`.
+- Configuration is snapshotted during client construction. Changes to the original `LdapConfig`, credentials, or attributes require a new client.
+- Search-operation connection, bind, and directory-server failures throw exceptions. An empty list only means that no users matched.
 
-## Key User Properties (AdUserInfo)
+## Key User Properties (LdapUserInfo)
 
 - `DisplayName`, `SamAccountName`, `Upn`, `Dn`
 - `Email`, `TelephoneNumber`, `Mobile`, `Department`, `Title`
 - `Company`, `Manager`, `WhenCreated`, `Status`, `PwdLastSet`
-- `MemberOf`, `ProfilePath`, `HomeDirectory`, `ExtensionAttribute1`
+- `MemberOf`, `ProxyAddresses`, `OtherTelephone`, `ProfilePath`, `HomeDirectory`, `ExtensionAttribute1`
+
+`MemberOf`, `ProxyAddresses`, and `OtherTelephone` preserve LDAP multi-values as string arrays.
 
 ## Dependencies
 

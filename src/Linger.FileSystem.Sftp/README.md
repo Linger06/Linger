@@ -1,8 +1,10 @@
-﻿# Linger.FileSystem.Sftp
+# Linger.FileSystem.Sftp
+
+> Breaking changes and 2.0 migration notes are documented in the [Linger migration guide](../Linger/MIGRATION.md).
 
 ## Overview
 
-Linger.FileSystem.Sftp is an implementation of the Linger FileSystem abstraction that provides SFTP (SSH File Transfer Protocol) file operations support. It utilizes the SSH.NET library to offer a secure and reliable SFTP client for file operations with support for both password and certificate-based authentication.
+Linger.FileSystem.Sftp is an implementation of the Linger FileSystem abstraction that provides SFTP (SSH File Transfer Protocol) file operations support. It utilizes the SSH.NET library to offer a secure and reliable SFTP client for file operations with support for both password and client private-key authentication.
 
 ## Installation
 
@@ -13,22 +15,30 @@ dotnet add package Linger.FileSystem.Sftp
 ## Features
 
 - Secure file operations over SFTP (upload, download, list, delete)
-- Support for both password and certificate-based authentication
+- Support for both password and client private-key authentication
 - Configurable retry policies for unstable networks
 - Timeout configurations
 - Integration with the Linger.FileSystem abstraction
 - Supports multiple .NET frameworks (net9.0, net8.0, netstandard2.0)
-- Unified batch operations and concurrency control (`MaxDegreeOfParallelism`)
 
 ## Basic Usage
+
+### Required server host-key verification
+
+Before upgrading, set `SftpFileSystemOptions.HostKeyFingerprintSha256` for each server. It defaults to `null`: a missing or malformed value throws `ArgumentException` during construction, before any connection or client private-key access. Use the exact OpenSSH format `SHA256:<digest>`: the digest is the case-sensitive, standard Base64 encoding of the 32-byte SHA-256 hash of the SSH host public key blob (43 characters, no `=` padding or whitespace).
+
+Obtain the fingerprint independently from the server administrator over a trusted channel. Every SSH handshake must match the configured pin; a different key is rejected, even on first use. `CertificatePath` and `CertificatePassphrase` authenticate the **client**, not the server. There is no trust-all fallback. For a planned key rotation, verify the new pin independently and create a new instance with it.
+
+The examples read the verified pin from an application environment variable; the library does not read environment variables automatically.
 
 ### Creating an SFTP File System Instance with Password Authentication
 
 ```csharp
 // Create settings for remote SFTP system with password authentication
-var settings = new RemoteSystemSetting
+var settings = new SftpFileSystemOptions
 {
     Host = "sftp.example.com",
+    HostKeyFingerprintSha256 = Environment.GetEnvironmentVariable("SFTP_HOST_KEY_SHA256"),
     Port = 22,
     UserName = "username",
     Password = "password",
@@ -47,9 +57,6 @@ var retryOptions = new RetryOptions
 // Create SFTP file system
 using var sftpSystem = new SftpFileSystem(settings, retryOptions);
 
-// Connect to the server
-await sftpSystem.ConnectAsync();
-
 // Upload a file
 await using var stream = File.OpenRead("./local/file.txt");
 var result = await sftpSystem.UploadAsync(stream, "/remote/path/file.txt", overwrite: true);
@@ -64,14 +71,15 @@ var downloadResult = await sftpSystem.DownloadFileAsync("/remote/path/file.txt",
 
 if (downloadResult.Success)
 {
-    Console.WriteLine($"Downloaded {downloadResult.FileSize} bytes");
+    var downloadedBytes = await sftpSystem.GetFileSizeAsync("/remote/path/file.txt");
+    Console.WriteLine($"Downloaded {downloadedBytes} bytes");
 }
 
-// Disconnect when done
-await sftpSystem.DisconnectAsync();
 ```
 
 ### File Upload Methods
+
+`UploadAsync` and `UploadFileAsync` can retry a failed transfer to a temporary file when the source can be rewound. The final rename is issued only once, whether creating or replacing the destination. If its reply is lost, the server may already have applied it. Check the remote contents or version before uploading again.
 
 ```csharp
 // Method 1: Upload from stream to complete file path
@@ -80,23 +88,16 @@ var result = await sftpSystem.UploadAsync(stream, "/remote/path/file.txt", overw
 
 // Method 2: Upload local file to complete remote path
 result = await sftpSystem.UploadFileAsync("C:/local/file.txt", "/remote/path/file.txt", overwrite: true);
-
-// Method 3: Upload with separate directory and filename (convenient for dynamic naming)
-result = await sftpSystem.UploadFileAsync(
-    "C:/local/file.txt",           // Local file path
-    "/remote/directory",            // Remote directory
-    "custom-name.txt",              // Custom filename
-    overwrite: true
-);
 ```
 
-### Using Certificate-based Authentication
+### Using Client Private-Key Authentication
 
 ```csharp
-// Create settings for remote SFTP system with certificate authentication
-var settings = new RemoteSystemSetting
+// Create settings for remote SFTP system with client private-key authentication
+var settings = new SftpFileSystemOptions
 {
     Host = "sftp.example.com",
+    HostKeyFingerprintSha256 = Environment.GetEnvironmentVariable("SFTP_HOST_KEY_SHA256"),
     Port = 22,
     UserName = "username",
     CertificatePath = "/path/to/private/key.pem",
@@ -105,13 +106,11 @@ var settings = new RemoteSystemSetting
     OperationTimeout = 60000   // 60 seconds
 };
 
-// Create SFTP file system with certificate authentication
+// Create SFTP file system with client private-key authentication
 using var sftpSystem = new SftpFileSystem(settings);
 
-// Connect and use as normal
-sftpSystem.Connect();
-// ... perform operations ...
-sftpSystem.Disconnect();
+// The first operation connects automatically
+await sftpSystem.FileExistsAsync("/remote/path/file.txt");
 ```
 
 ### Asynchronous Operations
@@ -119,9 +118,6 @@ sftpSystem.Disconnect();
 The library also provides asynchronous methods for all operations:
 
 ```csharp
-// Connect asynchronously
-await sftpSystem.ConnectAsync();
-
 // Check if file exists asynchronously
 if (await sftpSystem.FileExistsAsync("/remote/path/file.txt"))
 {
@@ -132,8 +128,6 @@ if (await sftpSystem.FileExistsAsync("/remote/path/file.txt"))
     Console.WriteLine(fileContent);
 }
 
-// Disconnect asynchronously when done
-await sftpSystem.DisconnectAsync();
 ```
 
 ## Advanced Features
@@ -163,120 +157,21 @@ foreach (var dir in directories)
 }
 ```
 
-### Batch Operations
-
-```csharp
-// Use the unified batch operations interface
-// Combine with concurrency to improve throughput
-var settings = new RemoteSystemSetting
-{
-    Host = "sftp.example.com",
-    Port = 22,
-    UserName = "username",
-    Password = "password",
-    ConnectionTimeout = 15000,
-    OperationTimeout = 60000,
-    MaxDegreeOfParallelism = 4 // 1 = serial, >1 = parallel (per-task connection)
-};
-
-var sftp = new SftpFileSystem(settings);
-await sftp.ConnectAsync();
-
-// Batch upload
-var uploadResult = await sftp.UploadFilesAsync(new[]
-{
-    "C:/local/file1.txt",
-    "C:/local/file2.txt"
-}, "/remote/uploads", overwrite: true);
-Console.WriteLine($"Uploaded: {uploadResult.SucceededFiles.Count}, Failed: {uploadResult.FailedFiles.Count}");
-
-// Batch download
-var downloadResult = await sftp.DownloadFilesAsync(new[]
-{
-    "/remote/uploads/file1.txt",
-    "/remote/uploads/file2.txt"
-}, "C:/downloads", overwrite: true);
-Console.WriteLine($"Downloaded: {downloadResult.SucceededFiles.Count}, Failed: {downloadResult.FailedFiles.Count}");
-
-// Batch delete
-var deleteResult = await sftp.DeleteFilesAsync(new[]
-{
-    "/remote/uploads/file1.txt",
-    "/remote/uploads/file2.txt"
-});
-Console.WriteLine($"Deleted: {deleteResult.SucceededFiles.Count}, Failed: {deleteResult.FailedFiles.Count}");
-
-await sftp.DisconnectAsync();
-
-// Failed items are available in FailedFiles with path, message, and exception
-```
-
-### Batch Operation Progress Reporting
-
-Monitor batch operation progress using the `IProgress<BatchProgress>` parameter:
-
-```csharp
-// Create a progress handler
-var progress = new Progress<BatchProgress>(p =>
-{
-    Console.WriteLine($"Progress: {p.Completed}/{p.Total} ({p.PercentComplete:F1}%)");
-    Console.WriteLine($"Current file: {p.CurrentFile}");
-    Console.WriteLine($"Succeeded: {p.Succeeded}, Failed: {p.Failed}");
-});
-
-// Batch upload with progress
-var result = await sftp.UploadFilesAsync(files, "/remote/uploads", overwrite: true, progress);
-
-// Batch download with progress
-var downloadResult = await sftp.DownloadFilesAsync(remoteFiles, "C:/Downloads", overwrite: true, progress);
-
-// Batch delete with progress
-var deleteResult = await sftp.DeleteFilesAsync(filesToDelete, progress);
-```
-
-The `BatchProgress` struct provides:
-- `Completed`: Number of files processed (reported after each file completes)
-- `Total`: Total number of files
-- `CurrentFile`: Path of the file that was just processed
-- `Succeeded`: Number of successful operations
-- `Failed`: Number of failed operations  
-- `PercentComplete`: Completion percentage (0-100)
-
-**Note**: Progress is reported *after* each file operation completes, ensuring `Completed` always reflects the accurate count.
-
-### Concurrency
-
-Control parallelism for batch operations via `RemoteSystemSetting.MaxDegreeOfParallelism`:
-
-- `1`: single connection, serial execution (lower resource usage).
-- `>1`: independent `SftpClient` connection per task for thread safety and improved throughput.
-
 ### Custom Connection Settings
 
 ```csharp
 // Advanced SFTP settings with custom configurations
-var settings = new RemoteSystemSetting
+var settings = new SftpFileSystemOptions
 {
     Host = "sftp.example.com",
+    HostKeyFingerprintSha256 = Environment.GetEnvironmentVariable("SFTP_HOST_KEY_SHA256"),
     Port = 2222, // Custom port
     UserName = "username",
     Password = "password",
     
     // Connection settings
     ConnectionTimeout = 30000,    // 30 seconds
-    OperationTimeout = 120000,    // 2 minutes
-    
-    // Concurrency for batch operations
-    MaxDegreeOfParallelism = 4,
-    // Batch operation retry settings
-    BatchRetryOptions = new RetryOptions
-    {
-        MaxRetryAttempts = 3,
-        DelayMilliseconds = 1000
-    },
-    
-    // Encoding settings (if needed for special characters)
-    Encoding = Encoding.UTF8
+    OperationTimeout = 120000     // 2 minutes
 };
 
 // Enhanced retry configuration
@@ -291,23 +186,23 @@ var retryOptions = new RetryOptions
 using var sftpSystem = new SftpFileSystem(settings, retryOptions);
 ```
 
-### Error Handling and Connection Management
+### Error Handling and Connection Lifetime
 
 ```csharp
+using var sftpSystem = new SftpFileSystem(settings, retryOptions);
+
 try
 {
-    sftpSystem.Connect();
-    
     // Perform operations with automatic retry
-    if (sftpSystem.FileExists("/remote/important-file.txt"))
+    if (await sftpSystem.FileExistsAsync("/remote/important-file.txt"))
     {
-        var content = sftpSystem.ReadAllText("/remote/important-file.txt");
+        var content = await sftpSystem.ReadAllTextAsync("/remote/important-file.txt");
         
         // Process content safely
         if (!string.IsNullOrEmpty(content))
         {
             // Save backup
-            sftpSystem.WriteAllText("/remote/backup/important-file.bak", content);
+            await sftpSystem.WriteAllTextAsync("/remote/backup/important-file.bak", content);
         }
     }
 }
@@ -320,19 +215,6 @@ catch (SshException ex)
 {
     Console.WriteLine($"SSH Error: {ex.Message}");
     // Handle SSH connection errors
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"General Error: {ex.Message}");
-    // Handle other errors
-}
-finally
-{
-    // Ensure disconnection
-    if (sftpSystem.IsConnected)
-    {
-        sftpSystem.Disconnect();
-    }
 }
 ```
 
@@ -391,15 +273,15 @@ Console.WriteLine($"Download completed: {totalBytes:N0} bytes total");
 #### Production Configuration
 
 ```csharp
-var productionSettings = new RemoteSystemSetting
+var productionSettings = new SftpFileSystemOptions
 {
     Host = "prod-sftp.company.com",
+    HostKeyFingerprintSha256 = Environment.GetEnvironmentVariable("PROD_SFTP_HOST_KEY_SHA256"),
     Port = 22,
     UserName = "prod-user",
     CertificatePath = "/secure/certs/prod-key.pem",
     ConnectionTimeout = 15000,
-    OperationTimeout = 300000, // 5 minutes for large files
-    Encoding = Encoding.UTF8
+    OperationTimeout = 300000 // 5 minutes for large files
 };
 
 var productionRetry = new RetryOptions
@@ -414,15 +296,15 @@ var productionRetry = new RetryOptions
 #### Development Configuration
 
 ```csharp
-var devSettings = new RemoteSystemSetting
+var devSettings = new SftpFileSystemOptions
 {
     Host = "dev-sftp.company.com",
+    HostKeyFingerprintSha256 = Environment.GetEnvironmentVariable("DEV_SFTP_HOST_KEY_SHA256"),
     Port = 22,
     UserName = "dev-user",
     Password = "dev-password",
     ConnectionTimeout = 10000,
-    OperationTimeout = 60000,
-    Encoding = Encoding.UTF8
+    OperationTimeout = 60000
 };
 
 var devRetry = new RetryOptions
@@ -439,10 +321,11 @@ var devRetry = new RetryOptions
 // In your startup class
 public void ConfigureServices(IServiceCollection services)
 {
-    services.AddSingleton<IFileSystemOperations>(provider => {
-        var settings = new RemoteSystemSetting
+    services.AddTransient<IRemoteFileSystem>(provider => {
+        var settings = new SftpFileSystemOptions
         {
             Host = "sftp.example.com",
+            HostKeyFingerprintSha256 = Environment.GetEnvironmentVariable("SFTP_HOST_KEY_SHA256"),
             Port = 22,
             UserName = "username",
             Password = "password",
@@ -462,11 +345,15 @@ public void ConfigureServices(IServiceCollection services)
 }
 ```
 
+`SftpFileSystem` automatically connects on the first operation and keeps one client connection per instance. Do not
+invoke operations concurrently on the same instance or mutate its working directory while another operation is running.
+SSH.NET provides synchronous disposal only, so SFTP uses `using` and does not expose a pseudo-asynchronous `DisposeAsync()`.
+
 ## Best Practices
 
 1. **Connection Management**: Always use `using` statements or ensure proper disposal of SFTP connections
 2. **Error Handling**: Implement specific exception handling for `SftpException` and `SshException`
-3. **Authentication**: Prefer certificate-based authentication over passwords for production environments
+3. **Authentication**: Prefer client private-key authentication over passwords for production environments
 4. **Timeouts**: Configure appropriate timeouts based on your network conditions and file sizes
 5. **Retry Logic**: Use exponential backoff for retry attempts to avoid overwhelming the server
 6. **Large Files**: Use streaming operations for files larger than available memory

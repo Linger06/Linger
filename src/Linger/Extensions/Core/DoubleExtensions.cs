@@ -15,67 +15,15 @@ public static class DoubleExtensions
         ReadOnlySpan<string> units = ["Bytes", "KB", "MB", "GB", "TB", "PB"];
         const double Mod = 1024.0;
         var i = 0;
-        while (contentLength >= Mod && i < units.Length - 1)
+        // 先取整再判断进位：否则 1023.6KB 取整后会显示成 "1024KB"，而不是 "1MB"
+        while (i < units.Length - 1 && Math.Round(contentLength, MidpointRounding.AwayFromZero) >= Mod)
         {
             contentLength /= Mod;
             i++;
         }
 
-        return $"{Math.Round(contentLength)}{units[i]}";
+        // 与 DecimalExtensions.Round 保持一致；默认的银行家舍入会把 2.5KB 显示成 "2KB"
+        return $"{Math.Round(contentLength, MidpointRounding.AwayFromZero)}{units[i]}";
     }
 
-    /// <summary>
-    /// Gets a TimeSpan from a double number of days.
-    /// </summary>
-    /// <param name="days">The number of days the TimeSpan will contain.</param>
-    /// <returns>A TimeSpan containing the specified number of days.</returns>
-    /// <remarks>Contributed by jceddy</remarks>
-    public static TimeSpan Days(this double days)
-    {
-        return TimeSpan.FromDays(days);
-    }
-
-    /// <summary>
-    /// Gets a TimeSpan from a double number of hours.
-    /// </summary>
-    /// <param name="hours">The number of hours the TimeSpan will contain.</param>
-    /// <returns>A TimeSpan containing the specified number of hours.</returns>
-    /// <remarks>Contributed by jceddy</remarks>
-    public static TimeSpan Hours(this double hours)
-    {
-        return TimeSpan.FromHours(hours);
-    }
-
-    /// <summary>
-    /// Gets a TimeSpan from a double number of milliseconds.
-    /// </summary>
-    /// <param name="milliseconds">The number of milliseconds the TimeSpan will contain.</param>
-    /// <returns>A TimeSpan containing the specified number of milliseconds.</returns>
-    /// <remarks>Contributed by jceddy</remarks>
-    public static TimeSpan Milliseconds(this double milliseconds)
-    {
-        return TimeSpan.FromMilliseconds(milliseconds);
-    }
-
-    /// <summary>
-    /// Gets a TimeSpan from a double number of minutes.
-    /// </summary>
-    /// <param name="minutes">The number of minutes the TimeSpan will contain.</param>
-    /// <returns>A TimeSpan containing the specified number of minutes.</returns>
-    /// <remarks>Contributed by jceddy</remarks>
-    public static TimeSpan Minutes(this double minutes)
-    {
-        return TimeSpan.FromMinutes(minutes);
-    }
-
-    /// <summary>
-    /// Gets a TimeSpan from a double number of seconds.
-    /// </summary>
-    /// <param name="seconds">The number of seconds the TimeSpan will contain.</param>
-    /// <returns>A TimeSpan containing the specified number of seconds.</returns>
-    /// <remarks>Contributed by jceddy</remarks>
-    public static TimeSpan Seconds(this double seconds)
-    {
-        return TimeSpan.FromSeconds(seconds);
-    }
 }

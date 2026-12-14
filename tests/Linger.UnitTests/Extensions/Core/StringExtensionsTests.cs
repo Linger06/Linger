@@ -1,9 +1,182 @@
-using System.Globalization;
-
 namespace Linger.UnitTests.Extensions.Core;
 
 public partial class StringExtensionsTests
 {
+    [Theory]
+    [InlineData("😀😀😀", 1, "")]
+    [InlineData("😀😀😀", 3, "😀")]
+    [InlineData("a😀b", 2, "a")]
+    [InlineData("a😀b", 3, "a😀")]
+    public void Take_WithSurrogatePairBoundary_ReturnsCompleteCharacters(string input, int length, string expected)
+    {
+        Assert.Equal(expected, input.Take(length));
+    }
+
+    [Theory]
+    [InlineData("😀😀😀", 1, "")]
+    [InlineData("😀😀😀", 3, "😀")]
+    [InlineData("a😀b", 2, "b")]
+    [InlineData("a😀b", 3, "😀b")]
+    public void TakeLast_WithSurrogatePairBoundary_ReturnsCompleteCharacters(string input, int length, string expected)
+    {
+        Assert.Equal(expected, input.TakeLast(length));
+    }
+
+    [Theory]
+    [InlineData("😀😀😀", 4, "...", "...")]
+    [InlineData("😀😀😀", 5, "..", "😀..")]
+    [InlineData("abcdef", 1, "😀", "")]
+    [InlineData("abcdef", 3, "😀😀", "😀")]
+    public void Truncate_WithSurrogatePairBoundary_ReturnsCompleteCharacters(string input, int length, string suffix, string expected)
+    {
+        Assert.Equal(expected, input.Truncate(length, suffix));
+    }
+
+    [Theory]
+    [InlineData("abc\r\n", "\n", "abc\r\n")]
+    [InlineData("abc", "\0", "abc\0")]
+    public void EnsureEndsWith_WithLiteralSuffix_UsesOrdinalComparison(string input, string suffix, string expected)
+    {
+        Assert.Equal(expected, input.EnsureEndsWith(suffix));
+    }
+
+    [Fact]
+    public void EnsureStartsWith_WithNullCharacter_UsesOrdinalComparison()
+    {
+        Assert.Equal("\0abc", "abc".EnsureStartsWith("\0"));
+    }
+
+    [Theory]
+    [InlineData("x\r\n", "\n", "x\r")]
+    [InlineData("abc", "\0", "abc")]
+    public void RemovePrefixAndSuffix_WithLiteralToken_UsesOrdinalComparison(string input, string token, string expected)
+    {
+        Assert.Equal(expected, input.RemovePrefixAndSuffix(token));
+    }
+
+    [Fact]
+    public void StartsWith_WithNullCharacter_UsesOrdinalComparison()
+    {
+        Assert.False("abc".StartsWith('\0'));
+    }
+
+    [Fact]
+    public void EndsWith_WithNullCharacter_UsesOrdinalComparison()
+    {
+        Assert.False("abc".EndsWith('\0'));
+    }
+
+    [Theory]
+    [InlineData("a+b/", false)]
+    [InlineData("a/b_", false)]
+    [InlineData("AQ==", true)]
+    [InlineData("AQI=", true)]
+    [InlineData(" AQID ", true)]
+    [InlineData("A Q I D", true)]
+    [InlineData("AQ\n", true)]
+    [InlineData("AQ=", true)]
+    [InlineData("AQI==", false)]
+    [InlineData("AQID=", false)]
+    [InlineData("AQID==", false)]
+    [InlineData("AQ===", false)]
+    [InlineData("AQ= =", true)]
+    [InlineData(" \t\r\n", true)]
+    [InlineData("AQ\v", false)]
+    [InlineData("AQ\u00a0", false)]
+    [InlineData("AQ=A", false)]
+    [InlineData("A===", false)]
+    [InlineData("A", false)]
+    public void FromBase64UrlToBytes_WithBoundaryInput_MatchesExpectedAcceptance(string input, bool valid)
+    {
+        if (valid)
+        {
+            Assert.Null(Record.Exception(() => input.FromBase64UrlToBytes()));
+        }
+        else
+        {
+            Assert.Throws<FormatException>(() => input.FromBase64UrlToBytes());
+        }
+    }
+
+    [Theory]
+    [InlineData("AQ=", true)]
+    [InlineData("AQ==", true)]
+    [InlineData("AQI==", false)]
+    [InlineData("AQ= =", true)]
+    [InlineData(" \t\r\n", true)]
+    [InlineData("AQ\v", false)]
+    [InlineData("a+b/", false)]
+    public void Base64UrlIsValid_WithBoundaryInput_MatchesExpectedAcceptance(string input, bool valid)
+    {
+        Assert.Equal(valid, System.Buffers.Text.Base64Url.IsValid(input.AsSpan()));
+    }
+
+    [Fact]
+    public void FromBase64UrlToString_WithPaddingAndWhitespace_DecodesText()
+    {
+        Assert.Equal("Hello", " SGVs bG8=\r\n".FromBase64UrlToString());
+    }
+
+    [Theory]
+    [InlineData("a+b/")]
+    [InlineData("a/b_")]
+    public void FromBase64UrlToString_WithStandardBase64Characters_ThrowsFormatException(string input)
+    {
+        Assert.Throws<FormatException>(() => input.FromBase64UrlToString());
+    }
+
+    [Theory]
+    [InlineData("Ab1中", false)]
+    [InlineData("Ab1 ", false)]
+    [InlineData("Ab1\r", false)]
+    [InlineData("Ab1\n", false)]
+    [InlineData("Ab1\t", false)]
+    [InlineData("Ab1!", true)]
+    [InlineData("Ab1€", true)]
+    [InlineData("Ab1😀", true)]
+    public void IsCombinationOfEnglishNumberSymbol_WithNonAlphanumericCharacter_RequiresPunctuationOrSymbol(string input, bool expected)
+    {
+        Assert.Equal(expected, input.IsCombinationOfEnglishNumberSymbol());
+    }
+
+    [Theory]
+    [InlineData("o'brien@example.com")]
+    [InlineData("test+label@example.com")]
+    public void IsEmail_WithSupportedLocalPartPunctuation_ReturnsTrue(string input)
+    {
+        Assert.True(input.IsEmail());
+    }
+
+    [Fact]
+    public void IsMultipleEmail_WithApostrophe_ReturnsTrue()
+    {
+        Assert.True("o'brien@example.com;test@example.com".IsMultipleEmail());
+    }
+
+    [Fact]
+    public void IsEmail_WithLongInvalidDomain_ReturnsFalse()
+    {
+        var input = "a@" + string.Concat(Enumerable.Repeat("a.", 4096)) + "!";
+
+        Assert.False(input.IsEmail());
+    }
+
+    [Theory]
+    [InlineData("a\n\n", "a\n")]
+    [InlineData("a\r\n\r\n", "a\r\n")]
+    [InlineData("a\r\r", "a\r")]
+    [InlineData("a\n\r\n", "a\n")]
+    [InlineData("a\r\n\n", "a\r\n")]
+    [InlineData("\r\n", "")]
+    [InlineData("\n", "")]
+    [InlineData("\r", "")]
+    [InlineData("", "")]
+    [InlineData("a", "a")]
+    public void RemoveLastNewLine_WithTrailingNewlines_RemovesOnlyOneSequence(string input, string expected)
+    {
+        Assert.Equal(expected, input.RemoveLastNewLine());
+    }
+
     public static IEnumerable<object[]> Data2 = new List<object[]>
     {
         new object[] { "A,", "A" },
@@ -132,8 +305,7 @@ public partial class StringExtensionsTests
     public void ToDecimal2(string value, decimal value2)
     {
         var result = value.ToDecimalForScientificNotation();
-        var result2 = value2.ToString(CultureInfo.CurrentCulture);
-        Assert.Equal(result.ToString(CultureInfo.CurrentCulture), result2);
+        Assert.Equal(value2, result);
     }
 
     [Theory]
@@ -544,23 +716,17 @@ public partial class StringExtensionsTests
     [Theory]
     [InlineData("true", true)]
     [InlineData("false", true)]
-    [InlineData("1", false)]
-    [InlineData("0", false)]
-    [InlineData("yes", false)]
-    [InlineData("off", false)]
+    [InlineData("1", true)]
+    [InlineData("0", true)]
+    [InlineData("yes", true)]
+    [InlineData("off", true)]
+    [InlineData(" Y ", true)]
+    [InlineData("2", false)]
     [InlineData("abc", false)]
+    [InlineData("", false)]
     public void IsBoolean_ShouldReturnExpectedResult(string value, bool expected)
     {
         var result = value.IsBoolean();
-        Assert.Equal(expected, result);
-    }
-
-    [Theory]
-    [InlineData("d3c4a2b1-4f5e-6d7c-8b9a-0f1e2d3c4b5a", true)]
-    [InlineData("abc", false)]
-    public void IsGuid_ShouldReturnExpectedResult(string value, bool expected)
-    {
-        var result = value.IsGuid();
         Assert.Equal(expected, result);
     }
 
@@ -631,6 +797,9 @@ public partial class StringExtensionsTests
     [InlineData("http://example.com/src/test.html", true)]
     [InlineData("http://example.com/src/test.2.0.0.zip", true)]
     [InlineData("http://example.com/src/test.html?id=1", true)]
+    [InlineData("https://example.com/path#section", true)]
+    [InlineData("https://example.com invalid", false)]
+    [InlineData("https://example.com<script>", false)]
     [InlineData("hhhhhttps://example.com", false)]
     [InlineData("invalid_url", false)]
     [InlineData("", false)]
@@ -648,6 +817,7 @@ public partial class StringExtensionsTests
     [InlineData("test@", false)]
     [InlineData("@example.com", false)]
     [InlineData("test@example", false)]
+    [InlineData("test@example.com\n", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
     public void IsEmail_ShouldReturnExpectedResult(string? input, bool expected)
@@ -660,6 +830,20 @@ public partial class StringExtensionsTests
     [InlineData("test@example.com", true)]
     [InlineData("test@example.com;user@example.org", true)]
     [InlineData("test@example.com; user@example.org", true)]
+    [InlineData("user@example.online;admin@example.technology", true)]
+    [InlineData("test+label@example.com", true)]
+    [InlineData("test+label@example.com;other@example.com;", true)]
+    [InlineData("a@x.com;b@x.com;", true)]
+    [InlineData("a@x.com; b@x.com; ", true)]
+    [InlineData("a@[127.0.0.1]", true)]
+    [InlineData("a@[127.0.0.1];b@x.com", true)]
+    [InlineData("a@b.com]", false)]
+    [InlineData("a@[127.0.0.1", false)]
+    [InlineData("..a@x.com", false)]
+    [InlineData("a..b@x.com", false)]
+    [InlineData("a.@x.com", false)]
+    [InlineData("a@x.com;;b@x.com", false)]
+    [InlineData(";a@x.com", false)]
     [InlineData("invalid@email", false)]
     [InlineData("test@example.com;invalid", false)]
     [InlineData("", false)]
@@ -674,9 +858,15 @@ public partial class StringExtensionsTests
     [InlineData("example.com", true)]
     [InlineData("subdomain.example.com", true)]
     [InlineData("sub-domain.example.co.uk", true)]
+    [InlineData("bad-.example.com", false)]
+    [InlineData("a-.com", false)]
+    [InlineData("-a.example.com", false)]
+    [InlineData("a.b", true)]
+    [InlineData("a-b.example.com.", true)]
     [InlineData("example", false)]
     [InlineData("", false)]
     [InlineData("example..com", false)]
+    [InlineData("example.com\n", false)]
     [InlineData(null, false)]
     public void IsDomainName_ShouldReturnExpectedResult(string? input, bool expected)
     {
@@ -698,6 +888,8 @@ public partial class StringExtensionsTests
     [InlineData("192.168.1.-1", false)]     // Negative value
     [InlineData("192.168.1.1a", false)]     // Contains letter
     [InlineData("192.168..1", false)]       // Empty segment
+    [InlineData("١.٢.٣.٤", false)] // Non-ASCII digits
+    [InlineData("192.168.1.1\n", false)]    // Trailing newline
     [InlineData("", false)]
     [InlineData(null, false)]
     [InlineData("::1", false)]              // IPv6 should be false
@@ -771,6 +963,7 @@ public partial class StringExtensionsTests
     [InlineData("1.23", false)]
     [InlineData("123", false)]
     [InlineData("E123", false)]
+    [InlineData("１E+2", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
     public void IsScientificNotation_ShouldReturnExpectedResult(string? input, bool expected)
@@ -1011,6 +1204,10 @@ public partial class StringExtensionsTests
     [Theory]
     [InlineData("http://example.com", "id=123", "http://example.com?id=123")]
     [InlineData("http://example.com?param=value", "id=123", "http://example.com?param=value&id=123")]
+    [InlineData("http://example.com/path#section", "id=123", "http://example.com/path?id=123#section")]
+    [InlineData("http://example.com/path?param=value#section", "id=123", "http://example.com/path?param=value&id=123#section")]
+    [InlineData("http://example.com?", "id=123", "http://example.com?id=123")]
+    [InlineData("http://example.com", "?id=123", "http://example.com?id=123")]
     [InlineData("", "id=123", "?id=123")]
     public void AppendQuery_StringOverload_ShouldReturnExpectedResult(string self, string query, string expected)
     {
@@ -1126,18 +1323,6 @@ public partial class StringExtensionsTests
     }
 
     [Theory]
-    [InlineData("Hello123", "123", "Hello")]
-    [InlineData("123Hello123", "123", "123Hello")]
-    [InlineData("Hello", "123", "Hello")]
-    [InlineData("", "123", "")]
-    [InlineData(null, "123", "")]
-    public void DelLastChar_ShouldReturnExpectedResult(string? input, string character, string expected)
-    {
-        var result = input.RemoveLastChar(character);
-        Assert.Equal(expected, result);
-    }
-
-    [Theory]
     [InlineData("/api", "/", "/api")]
     [InlineData("api", "/", "/api")]
     [InlineData(null, "/", "/")]
@@ -1191,6 +1376,8 @@ public partial class StringExtensionsTests
     [InlineData("-123", true)]
     [InlineData("abc", false)]
     [InlineData("", false)]
+    [InlineData("１２３", false)]
+    [InlineData("-١٢", false)]
     public void IsInteger_ShouldReturnExpectedResult(string input, bool expected)
     {
         var result = input.IsInteger();
@@ -1203,6 +1390,7 @@ public partial class StringExtensionsTests
     [InlineData("-123", false)]
     [InlineData("abc", false)]
     [InlineData("", false)]
+    [InlineData("１２３", false)]
     public void IsPositiveInteger_ShouldReturnExpectedResult(string input, bool expected)
     {
         var result = input.IsPositiveInteger();
@@ -1268,6 +1456,7 @@ public partial class StringExtensionsTests
     [InlineData("123.45", true, 5, 2)]
     [InlineData("123.456", false, 5, 2)]
     [InlineData("1234567", false, 5, 0)]
+    [InlineData("１２３", false, 3, 0)]
     public void IsNumber_ShouldReturnExpectedResult(string input, bool expected, int precision, int scale)
     {
         var result = input.IsNumber(precision, scale);
@@ -1295,6 +1484,14 @@ public partial class StringExtensionsTests
 
         // Act & Assert
         Assert.Throws<FormatException>(() => input.ToDecimalForScientificNotation());
+    }
+
+    [Fact]
+    public void ToDecimalForScientificNotation_InvalidInput_ReportsInputInMessage()
+    {
+        var exception = Assert.Throws<FormatException>(() => "123".ToDecimalForScientificNotation());
+
+        Assert.Contains("'123'", exception.Message);
     }
 
     // Base64Url Tests

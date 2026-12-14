@@ -14,8 +14,7 @@ namespace Linger.FileSystem.Tests.Local
             Directory.CreateDirectory(_root);
             _fs = new LocalFileSystem(new LocalFileSystemOptions
             {
-                RootDirectoryPath = _root,
-                MaxDegreeOfParallelism = 4
+                RootDirectoryPath = _root
             });
         }
 
@@ -68,7 +67,7 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task DeleteFilesAsync_WithCancelledToken_ThrowsOperationCancelledException()
+        public void DeleteFiles_WithCancelledToken_ThrowsOperationCancelledException()
         {
             for (var i = 0; i < 10; i++)
             {
@@ -80,8 +79,8 @@ namespace Linger.FileSystem.Tests.Local
             using var cts = new CancellationTokenSource();
             cts.Cancel();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-                await _fs.DeleteFilesAsync(paths, cancellationToken: cts.Token));
+            Assert.ThrowsAny<OperationCanceledException>(() =>
+                _fs.DeleteFiles(paths, cancellationToken: cts.Token));
         }
 
         #endregion
@@ -145,7 +144,42 @@ namespace Linger.FileSystem.Tests.Local
 
             Assert.True(result.FailureCount == 1);
             Assert.True(result.SuccessCount == 0);
-            Assert.Contains("本地文件不存在", result.FailedFiles[0].ErrorMessage);
+            Assert.Contains("local file does not exist", result.FailedFiles[0].ErrorMessage);
+        }
+
+        [Fact]
+        public async Task UploadFilesAsync_WhenSourcesHaveSameFileName_RejectsBatchWithoutWritingTarget()
+        {
+            var firstDirectory = Path.Combine(_root, "first");
+            var secondDirectory = Path.Combine(_root, "second");
+            var thirdDirectory = Path.Combine(_root, "third");
+            Directory.CreateDirectory(firstDirectory);
+            Directory.CreateDirectory(secondDirectory);
+            Directory.CreateDirectory(thirdDirectory);
+            var firstSource = Path.Combine(firstDirectory, "same.txt");
+            var secondSource = Path.Combine(secondDirectory, "same.txt");
+            var thirdSource = Path.Combine(thirdDirectory, "unique.txt");
+            File.WriteAllText(firstSource, "first");
+            File.WriteAllText(secondSource, "second");
+            File.WriteAllText(thirdSource, "third");
+            var progressReports = new List<BatchProgress>();
+            var progress = new SynchronousProgress<BatchProgress>(progressReports.Add);
+
+            var result = await _fs.UploadFilesAsync(
+                new[] { firstSource, secondSource, thirdSource },
+                "dst",
+                overwrite: true,
+                progress);
+
+            Assert.Equal(0, result.SuccessCount);
+            Assert.Equal(3, result.FailureCount);
+            Assert.All(result.FailedFiles.Take(2), failure =>
+                Assert.Contains("map to the same target path", failure.ErrorMessage));
+            Assert.Contains("batch was not executed", result.FailedFiles[2].ErrorMessage);
+            Assert.Equal(3, progressReports.Count);
+            Assert.All(progressReports, report => Assert.Equal(report.Completed, report.Failed));
+            Assert.False(File.Exists(Path.Combine(_root, "dst", "same.txt")));
+            Assert.False(File.Exists(Path.Combine(_root, "dst", "unique.txt")));
         }
 
         [Fact]
@@ -157,21 +191,21 @@ namespace Linger.FileSystem.Tests.Local
 
             Assert.True(result.FailureCount == 1);
             Assert.True(result.SuccessCount == 0);
-            Assert.Contains("源文件不存在", result.FailedFiles[0].ErrorMessage);
+            Assert.Contains("source file does not exist", result.FailedFiles[0].ErrorMessage);
         }
 
         [Fact]
-        public async Task ListFilesAsync_NonExistentDirectory_ReturnsEmptyList()
+        public void ListFiles_NonExistentDirectory_ReturnsEmptyList()
         {
-            var files = await _fs.ListFilesAsync("nonexistent");
+            var files = _fs.ListFiles("nonexistent");
 
             Assert.Empty(files);
         }
 
         [Fact]
-        public async Task ListDirectoriesAsync_NonExistentDirectory_ReturnsEmptyList()
+        public void ListDirectories_NonExistentDirectory_ReturnsEmptyList()
         {
-            var dirs = await _fs.ListDirectoriesAsync("nonexistent");
+            var dirs = _fs.ListDirectories("nonexistent");
 
             Assert.Empty(dirs);
         }

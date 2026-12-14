@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFrameworks>net10.0;net9.0;net8.0;net472</TargetFrameworks>
+        <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;net472</TargetFrameworks>
     </PropertyGroup>
 
     <ItemGroup>
@@ -9,10 +9,9 @@
         <ProjectReference Include="..\..\src\Linger.HttpClient.Standard\Linger.HttpClient.Standard.csproj" />
     </ItemGroup>
 
-    <ItemGroup>
-      <PackageReference Update="coverlet.collector" Version="10.0.1" />
-      <PackageReference Update="Microsoft.NET.Test.Sdk" Version="18.8.1" />
-      <PackageReference Update="xunit.v3" Version="3.2.2" />
+    <!-- 库内的垫片是 internal，使用 init 访问器的 net472 测试代码需要自备 IsExternalInit -->
+    <ItemGroup Condition="'$(TargetFramework)'=='net472'">
+        <Compile Include="..\..\src\Polyfills\CompilerFeatureRequiredAttribute.cs" Link="Polyfills\CompilerFeatureRequiredAttribute.cs" />
     </ItemGroup>
 
 </Project>

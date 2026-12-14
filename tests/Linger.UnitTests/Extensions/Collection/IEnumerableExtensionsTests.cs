@@ -1,9 +1,57 @@
-﻿using System.Reflection;
-
+﻿
 namespace Linger.UnitTests.Extensions.Collection;
 
 public class IEnumerableExtensionsTests
 {
+    [Fact]
+    public void FullJoin_WithInterleavedKeys_PreservesOuterOrder()
+    {
+        var outer = new[] { (Key: 1, Value: "a"), (Key: 2, Value: "b"), (Key: 1, Value: "c") };
+
+        var result = outer.FullJoin(Array.Empty<int>(), item => item.Key, item => item,
+            (left, _) => left.Value);
+
+        Assert.Equal(new[] { "a", "b", "c" }, result);
+    }
+
+    [Fact]
+    public void FullJoin_WithNullKeys_DoesNotMatchNullKeys()
+    {
+        var outer = new[] { (Key: (string?)null, Value: "a") };
+        var inner = new[] { (Key: (string?)null, Value: "b") };
+
+        var result = outer.FullJoin(inner, item => item.Key, item => item.Key,
+            (left, right) => (left.Value, right.Value));
+
+        Assert.Equal(new (string?, string?)[] { ("a", null), (null, "b") }, result);
+    }
+
+    [Fact]
+    public void FullJoin_WithDuplicateKeys_PreservesInnerOrderForEachOuterRow()
+    {
+        var outer = new[] { (Key: 1, Value: "a"), (Key: 2, Value: "b"), (Key: 1, Value: "c") };
+        var inner = new[] { (Key: 1, Value: "x"), (Key: 3, Value: "z"), (Key: 1, Value: "y") };
+
+        var result = outer.FullJoin(inner, item => item.Key, item => item.Key,
+            (left, right) => (left.Value, right.Value));
+
+        Assert.Equal(new (string?, string?)[]
+        {
+            ("a", "x"), ("a", "y"), ("b", null), ("c", "x"), ("c", "y"), (null, "z")
+        }, result);
+    }
+
+    [Fact]
+    public void FullJoin_WithInterleavedUnmatchedInnerKeys_PreservesInnerOrder()
+    {
+        var inner = new[] { (Key: 1, Value: "a"), (Key: 2, Value: "b"), (Key: 1, Value: "c") };
+
+        var result = Array.Empty<int>().FullJoin(inner, item => item, item => item.Key,
+            (_, right) => right.Value);
+
+        Assert.Equal(new[] { "a", "b", "c" }, result);
+    }
+
     [Fact]
     public void ForEach_Action_ShouldApplyActionToEachElement()
     {
@@ -25,19 +73,6 @@ public class IEnumerableExtensionsTests
 
         Assert.Equal(new List<int> { 0, 2, 6 }, result);
     }
-
-#if !NETFRAMEWORK || NET462_OR_GREATER
-
-    [Fact]
-    public void HasAttribute_ShouldReturnTrueIfAttributeExists()
-    {
-        Type? type = typeof(SampleClass);
-        IList<CustomAttributeData>? attributes = type.GetCustomAttributesData();
-
-        Assert.True(attributes.HasAttribute(typeof(SampleAttribute)));
-    }
-
-#endif
 
 #if !NET6_0_OR_GREATER
     [Fact]
@@ -240,41 +275,6 @@ public class IEnumerableExtensionsTests
 
         Assert.Equal(4, result.Count);
         Assert.Equal(4, result.Last());
-    }
-
-    [Fact]
-    public void ToDataTable_ShouldConvertListToDataTable()
-    {
-        var list = new List<SampleClass>
-        {
-            new SampleClass { Id = 1, Name = "A" },
-            new SampleClass { Id = 2, Name = "B" }
-        };
-
-        var dataTable = list.ToDataTable();
-
-        Assert.Equal(2, dataTable.Rows.Count);
-        Assert.Equal(1, dataTable.Rows[0]["Id"]);
-        Assert.Equal("A", dataTable.Rows[0]["Name"]);
-    }
-
-    [Fact]
-    public void ToDataTable_WithActions_ShouldConvertListToDataTable()
-    {
-        var list = new List<SampleClass>
-        {
-            new SampleClass { Id = 1, Name = "A" },
-            new SampleClass { Id = 2, Name = "B" }
-        };
-
-        var dataTable = list.ToDataTable(
-            (column, columnInfo) => column.ColumnName = columnInfo.PropertyName.ToUpper(),
-            (row, columnInfo, item) => row[columnInfo.PropertyName.ToUpper()] = columnInfo.Property.GetValue(item)
-        );
-
-        Assert.Equal(2, dataTable.Rows.Count);
-        Assert.Equal(1, dataTable.Rows[0]["ID"]);
-        Assert.Equal("A", dataTable.Rows[0]["NAME"]);
     }
 
     [Fact]

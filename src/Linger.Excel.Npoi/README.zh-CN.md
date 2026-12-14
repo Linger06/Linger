@@ -1,8 +1,12 @@
 # Linger.Excel.Npoi
 
+> 破坏性变更与 2.0 迁移说明见 [Linger 迁移指南](../Linger/MIGRATION.zh-CN.md)。
+
 ## 概述
 
 Linger.Excel.Npoi 是基于强大的 [NPOI](https://github.com/nissl-lab/npoi) 库实现的 Linger.Excel.Contracts 中定义的 Excel 操作接口。该包提供了高性能的 Excel 文件操作功能，无需安装 Microsoft Office。
+
+启用 `AutoFitColumns` 时，如果系统字体缺少测量列宽所需的字体表，导出会继续。受影响的列至少保留 12 个字符的宽度，已有更宽的列不会被缩小。
 
 ## 功能特点
 
@@ -102,6 +106,10 @@ var calculatedData = excelWithFormulas.ExcelToList<CalculationModel>("formulas.x
 ```
 
 ## NPOI 特有功能
+
+- `NpoiHelper.ConvertToXlsx` 按原名和顺序复制 `.xls` 的全部工作表，沿用源工作簿的日期系统，成功后才替换目标文件。转换与 `CrossCloneSheet` 保留错误单元格（如 `#DIV/0!`），不把错误码当成数值。它是工作表转换工具，不保证宏、图表等工作簿对象无损迁移。
+- `CrossCloneSheet` 遇到同名表时创建 `_Copy`、`_Copy2` 等新表，必要时缩短名称以符合 31 字符限制，不改写已有副本。
+- 导入日期格式的数值及公式缓存时遵循工作簿的 1900/1904 日期系统。
 
 ### 支持传统 Excel 格式
 

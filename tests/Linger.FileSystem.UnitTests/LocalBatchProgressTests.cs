@@ -32,8 +32,7 @@ public class LocalBatchProgressTests : IDisposable
         Directory.CreateDirectory(_root);
         _fs = new LocalFileSystem(new LocalFileSystemOptions
         {
-            RootDirectoryPath = _root,
-            MaxDegreeOfParallelism = 1 // Serial for predictable order
+            RootDirectoryPath = _root
         });
     }
 
@@ -66,14 +65,13 @@ public class LocalBatchProgressTests : IDisposable
         // Act
         await _fs.UploadFilesAsync(files, "dst", overwrite: true, progress);
 
-        // Assert: should have 4 reports (3 files + 1 final)
-        Assert.True(progressReports.Count >= 3, $"Expected at least 3 progress reports, got {progressReports.Count}");
+        Assert.Equal(3, progressReports.Count);
 
         // Verify completed counts are accurate (1, 2, 3, ...)
-        for (var i = 0; i < progressReports.Count - 1; i++)
+        for (var i = 0; i < progressReports.Count; i++)
         {
-            Assert.True(progressReports[i].Completed >= i + 1,
-                $"Report {i}: Expected Completed >= {i + 1}, got {progressReports[i].Completed}");
+            Assert.Equal(i + 1, progressReports[i].Completed);
+            Assert.Equal(files[i], progressReports[i].CurrentFile);
         }
 
         // Verify final report
@@ -83,13 +81,11 @@ public class LocalBatchProgressTests : IDisposable
     }
 
     [Fact]
-    public async Task UploadFilesAsync_Parallel_ReportsProgressAfterCompletion()
+    public async Task UploadFilesAsync_WithManyFiles_ReportsProgressInInputOrder()
     {
-        // Arrange: Use parallel mode
-        var parallelFs = new LocalFileSystem(new LocalFileSystemOptions
+        var fileSystem = new LocalFileSystem(new LocalFileSystemOptions
         {
-            RootDirectoryPath = _root,
-            MaxDegreeOfParallelism = 4
+            RootDirectoryPath = _root
         });
 
         var files = new List<string>();
@@ -101,25 +97,16 @@ public class LocalBatchProgressTests : IDisposable
         }
 
         var progressReports = new List<BatchProgress>();
-        // Use SynchronousProgress to avoid async callback issues in tests
-        var progress = new SynchronousProgress<BatchProgress>(p =>
+        var progress = new SynchronousProgress<BatchProgress>(progressReports.Add);
+
+        await fileSystem.UploadFilesAsync(files, "dst", overwrite: true, progress);
+
+        Assert.Equal(10, progressReports.Count);
+
+        for (var i = 0; i < progressReports.Count; i++)
         {
-            lock (progressReports)
-            {
-                progressReports.Add(p);
-            }
-        });
-
-        // Act
-        await parallelFs.UploadFilesAsync(files, "dst", overwrite: true, progress);
-
-        // Assert: Each report should have Completed > 0 (reported after completion)
-        Assert.True(progressReports.Count >= 10, $"Expected at least 10 progress reports, got {progressReports.Count}");
-
-        foreach (var report in progressReports.Where(r => !string.IsNullOrEmpty(r.CurrentFile)))
-        {
-            Assert.True(report.Completed > 0,
-                $"Progress for {report.CurrentFile} should have Completed > 0, got {report.Completed}");
+            Assert.Equal(i + 1, progressReports[i].Completed);
+            Assert.Equal(files[i], progressReports[i].CurrentFile);
         }
 
         // Verify final report
@@ -145,7 +132,7 @@ public class LocalBatchProgressTests : IDisposable
         await _fs.DownloadFilesAsync(new[] { "d0.txt", "d1.txt", "d2.txt" }, outDir, overwrite: true, progress);
 
         // Assert
-        Assert.True(progressReports.Count >= 3, $"Expected at least 3 progress reports, got {progressReports.Count}");
+        Assert.Equal(3, progressReports.Count);
 
         var final = progressReports[progressReports.Count - 1];
         Assert.Equal(3, final.Total);
@@ -153,7 +140,7 @@ public class LocalBatchProgressTests : IDisposable
     }
 
     [Fact]
-    public async Task DeleteFilesAsync_ReportsProgressAfterEachFile()
+    public void DeleteFiles_ReportsProgressAfterEachFile()
     {
         // Arrange
         for (var i = 0; i < 3; i++)
@@ -165,10 +152,10 @@ public class LocalBatchProgressTests : IDisposable
         var progress = new SynchronousProgress<BatchProgress>(p => progressReports.Add(p));
 
         // Act
-        await _fs.DeleteFilesAsync(new[] { "del0.txt", "del1.txt", "del2.txt" }, progress);
+        _fs.DeleteFiles(new[] { "del0.txt", "del1.txt", "del2.txt" }, progress);
 
         // Assert
-        Assert.True(progressReports.Count >= 3, $"Expected at least 3 progress reports, got {progressReports.Count}");
+        Assert.Equal(3, progressReports.Count);
 
         var final = progressReports[progressReports.Count - 1];
         Assert.Equal(3, final.Total);
@@ -190,7 +177,7 @@ public class LocalBatchProgressTests : IDisposable
         await _fs.UploadFilesAsync(new[] { existingFile, missingFile }, "dst", overwrite: true, progress);
 
         // Assert: Both files should be reported (1 success, 1 failure)
-        Assert.True(progressReports.Count >= 2, $"Expected at least 2 progress reports, got {progressReports.Count}");
+        Assert.Equal(2, progressReports.Count);
 
         var final = progressReports[progressReports.Count - 1];
         Assert.Equal(2, final.Total);

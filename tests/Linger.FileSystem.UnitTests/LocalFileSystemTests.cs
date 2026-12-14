@@ -2,6 +2,7 @@ using System.Text;
 using Linger.Exceptions;
 using Linger.FileSystem.Exceptions;
 using Linger.FileSystem.Local;
+using Linger.FileSystem.Remote;
 using Xunit;
 
 namespace Linger.FileSystem.Tests.Local
@@ -31,36 +32,30 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public void Exists_WhenDirectoryExists_ReturnsTrue()
+        public void LocalFileSystem_UsesLocalContractOnly()
         {
-            // Act
-            var result = _fileSystem.Exists();
-
-            // Assert
-            Assert.True(result);
+            Assert.IsAssignableFrom<ILocalFileSystem>(_fileSystem);
+            Assert.IsNotAssignableFrom<IRemoteFileSystem>(_fileSystem);
         }
 
         [Fact]
-        public void CreateIfNotExists_CreatesDirectory()
+        public async Task UploadAsync_WhenCancelledBeforeValidation_PreservesExistingFile()
         {
-            // Arrange
-            Directory.Delete(_testRootPath, true);
-
-            // Act
-            _fileSystem.CreateIfNotExists();
-
-            // Assert
-            Assert.True(Directory.Exists(_testRootPath));
-        }
-
-        [Fact]
-        public async Task DeleteAsync_WhenCanceled_ThrowsOperationCanceledException()
-        {
+            var fs = new LocalFileSystem(new LocalFileSystemOptions
+            {
+                RootDirectoryPath = _testRootPath,
+                ValidationLevel = FileValidationLevel.Full
+            });
+            var path = Path.Combine(_testRootPath, "existing.txt");
+            File.WriteAllText(path, "original");
             using var cancellation = new CancellationTokenSource();
-            cancellation.Cancel();
+            using var stream = new CancelAtEndStream(Encoding.UTF8.GetBytes("replacement"), cancellation);
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                _fileSystem.DeleteAsync("test.txt", cancellation.Token));
+                fs.UploadAsync(stream, "existing.txt", overwrite: true, cancellationToken: cancellation.Token));
+
+            Assert.Equal("original", File.ReadAllText(path));
+            Assert.Empty(Directory.GetFiles(_testRootPath, ".upload-*.tmp"));
         }
 
         [Fact]
@@ -71,7 +66,7 @@ namespace Linger.FileSystem.Tests.Local
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
 
             // Act
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream,
                 "test.txt",
                 "container1",
@@ -84,14 +79,77 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public void DeleteAsync_WhenFileExists_DeletesFile()
+        public async Task UploadAsync_ThroughTransferInterface_PreservesDestinationPath()
+        {
+            IFileTransfer fileSystem = _fileSystem;
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes("content"));
+
+            var result = await fileSystem.UploadAsync(stream, "uploads/exact-name.txt");
+
+            Assert.True(result.Success);
+            Assert.Equal(Path.Combine("uploads", "exact-name.txt"), result.FilePath);
+            Assert.True(File.Exists(Path.Combine(_testRootPath, "uploads", "exact-name.txt")));
+        }
+
+        [Fact]
+        public async Task UploadFileAsync_ThroughTransferInterface_UsesSharedFileAdapter()
+        {
+            IFileTransfer fileSystem = _fileSystem;
+            var sourcePath = Path.Combine(_testRootPath, "source.txt");
+            File.WriteAllText(sourcePath, "content");
+
+            var result = await fileSystem.UploadFileAsync(sourcePath, "uploads/copied.txt");
+
+            Assert.True(result.Success);
+            Assert.Equal("content", File.ReadAllText(Path.Combine(_testRootPath, "uploads", "copied.txt")));
+        }
+
+        [Fact]
+        public async Task UploadAsync_ThroughTransferInterface_WhenDestinationExists_ReturnsFailureWithoutSequencing()
+        {
+            var destinationPath = Path.Combine(_testRootPath, "existing.txt");
+            File.WriteAllText(destinationPath, "original");
+            IFileTransfer fileSystem = _fileSystem;
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes("replacement"));
+
+            var result = await fileSystem.UploadAsync(stream, "existing.txt");
+
+            Assert.False(result.Success);
+            Assert.Equal("original", File.ReadAllText(destinationPath));
+            Assert.Single(Directory.EnumerateFiles(_testRootPath));
+        }
+
+        [Fact]
+        public void LocalFileSystemOptions_DefaultValidationLevel_IsSizeOnly()
+        {
+            var options = new LocalFileSystemOptions();
+
+            Assert.Equal(FileValidationLevel.SizeOnly, options.ValidationLevel);
+        }
+
+        [Fact]
+        public async Task UploadAsync_WhenSourceReadFails_PreservesExistingFile()
+        {
+            var destinationPath = Path.Combine(_testRootPath, "existing.txt");
+            File.WriteAllText(destinationPath, "original");
+            IFileTransfer fileSystem = _fileSystem;
+            using var stream = new FailingAsyncReadStream();
+
+            await Assert.ThrowsAsync<OutOfRetryCountException>(() =>
+                fileSystem.UploadAsync(stream, "existing.txt", overwrite: true));
+
+            Assert.Equal("original", File.ReadAllText(destinationPath));
+        }
+
+        [Fact]
+        public void Delete_WhenFileExists_DeletesFile()
         {
             // Arrange
             var filePath = Path.Combine(_testRootPath, "test.txt");
             File.WriteAllText(filePath, "test");
 
             // Act
-            _fileSystem.DeleteAsync("test.txt");
+            _fileSystem.Delete("test.txt");
 
             // Assert
             Assert.False(File.Exists(filePath));
@@ -106,13 +164,34 @@ namespace Linger.FileSystem.Tests.Local
             File.WriteAllText(sourcePath, sourceContent);
 
             // Act
+            var requestedDestinationPath = Path.Combine(_testRootPath, "downloads", "dest.txt");
             var destPath = await _fileSystem.DownloadAsync(
                 "source.txt",
-                "dest.txt");
+                requestedDestinationPath);
 
             // Assert
+            Assert.Equal(Path.GetFullPath(requestedDestinationPath), destPath);
             Assert.True(File.Exists(destPath));
             Assert.Equal(sourceContent, File.ReadAllText(destPath));
+        }
+
+        [Fact]
+        public async Task DownloadAsync_WhenDestinationExistsAndOverwriteIsFalse_DoesNotReplaceFile()
+        {
+            var sourcePath = Path.Combine(_testRootPath, "source.txt");
+            var destinationPath = Path.Combine(_testRootPath, "downloads", "dest.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+            File.WriteAllText(sourcePath, "source content");
+            File.WriteAllText(destinationPath, "existing content");
+
+            await Assert.ThrowsAsync<DuplicateFileException>(() =>
+                _fileSystem.DownloadAsync(
+                    "source.txt",
+                    destinationPath,
+                    overwrite: false,
+                    useSequencedName: false));
+
+            Assert.Equal("existing content", File.ReadAllText(destinationPath));
         }
 
         [Fact]
@@ -144,7 +223,7 @@ namespace Linger.FileSystem.Tests.Local
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
 
             // Act
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream,
                 "test.txt",
                 "container1",
@@ -165,26 +244,26 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task DirectoryExistsAsync_WhenDirectoryDoesNotExist_ReturnsFalse()
+        public void DirectoryExists_WhenDirectoryDoesNotExist_ReturnsFalse()
         {
             // Arrange
             var nonExistentPath = "nonexistent";
 
             // Act
-            var result = await _fileSystem.DirectoryExistsAsync(nonExistentPath);
+            var result = _fileSystem.DirectoryExists(nonExistentPath);
 
             // Assert
             Assert.False(result);
         }
 
         [Fact]
-        public async Task FileExistsAsync_WhenFileDoesNotExist_ReturnsFalse()
+        public void FileExists_WhenFileDoesNotExist_ReturnsFalse()
         {
             // Arrange
             var nonExistentFile = "nonexistent.txt";
 
             // Act
-            var result = await _fileSystem.FileExistsAsync(nonExistentFile);
+            var result = _fileSystem.FileExists(nonExistentFile);
 
             // Assert
             Assert.False(result);
@@ -198,7 +277,7 @@ namespace Linger.FileSystem.Tests.Local
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
 
             // Act & Assert
-            await _fileSystem.UploadAsync(
+            await _fileSystem.UploadWithNamingAsync(
                 stream,
                 "test.txt",
                 "container1",
@@ -206,13 +285,81 @@ namespace Linger.FileSystem.Tests.Local
 
             stream.Position = 0;
             await Assert.ThrowsAsync<DuplicateFileException>(() =>
-                _fileSystem.UploadAsync(
+                _fileSystem.UploadWithNamingAsync(
                     stream,
                     "test.txt",
                     "container1",
                     namingRule: NamingRule.Normal,
                     overwrite: false,
                     useSequencedName: false));
+        }
+
+        [Fact]
+        public async Task UploadWithNamingAsync_WithDuplicateFile_PreservesOriginalAndRemovesTemporaryFile()
+        {
+            using var firstStream = new MemoryStream(Encoding.UTF8.GetBytes("original"));
+            var first = await _fileSystem.UploadWithNamingAsync(
+                firstStream,
+                "keep.txt",
+                "container1",
+                namingRule: NamingRule.Normal);
+            using var secondStream = new MemoryStream(Encoding.UTF8.GetBytes("replacement"));
+
+            await Assert.ThrowsAsync<DuplicateFileException>(() =>
+                _fileSystem.UploadWithNamingAsync(
+                    secondStream,
+                    "keep.txt",
+                    "container1",
+                    namingRule: NamingRule.Normal,
+                    overwrite: false,
+                    useSequencedName: false));
+
+            Assert.Equal("original", File.ReadAllText(first.FullFilePath));
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(first.FullFilePath)!, ".upload-*.tmp"));
+        }
+
+        [Fact]
+        public async Task UploadWithNamingAsync_WithOverwrite_ReplacesContentAndRemovesTemporaryFile()
+        {
+            using var firstStream = new MemoryStream(Encoding.UTF8.GetBytes("original"));
+            var first = await _fileSystem.UploadWithNamingAsync(
+                firstStream,
+                "replace.txt",
+                "container1",
+                namingRule: NamingRule.Normal);
+            using var secondStream = new MemoryStream(Encoding.UTF8.GetBytes("replacement"));
+
+            var second = await _fileSystem.UploadWithNamingAsync(
+                secondStream,
+                "replace.txt",
+                "container1",
+                namingRule: NamingRule.Normal,
+                overwrite: true);
+
+            Assert.Equal(first.FullFilePath, second.FullFilePath);
+            Assert.Equal("replacement", File.ReadAllText(second.FullFilePath));
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(second.FullFilePath)!, ".upload-*.tmp"));
+        }
+
+        [Fact]
+        public async Task UploadFilesAsync_WithExistingTarget_PreservesOriginalAndRemovesTemporaryFile()
+        {
+            var sourcePath = Path.Combine(_testRootPath, "source.txt");
+            File.WriteAllText(sourcePath, "replacement");
+            var targetDirectory = Path.Combine(_testRootPath, "batch");
+            Directory.CreateDirectory(targetDirectory);
+            var targetPath = Path.Combine(targetDirectory, "source.txt");
+            File.WriteAllText(targetPath, "original");
+
+            var result = await _fileSystem.UploadFilesAsync(
+                [sourcePath],
+                "batch",
+                overwrite: false,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Single(result.FailedFiles);
+            Assert.Equal("original", File.ReadAllText(targetPath));
+            Assert.Empty(Directory.GetFiles(targetDirectory, ".download-*.tmp"));
         }
 
         [Fact]
@@ -224,13 +371,13 @@ namespace Linger.FileSystem.Tests.Local
             using var stream2 = new MemoryStream(Encoding.UTF8.GetBytes(content));
 
             // Act
-            await _fileSystem.UploadAsync(
+            await _fileSystem.UploadWithNamingAsync(
                 stream1,
                 "test.txt",
                 "container1",
                 namingRule: NamingRule.Normal);
 
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream2,
                 "test.txt",
                 "container1",
@@ -249,14 +396,10 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task DownloadToStreamAsync_WithNullStream_ReturnsFailureResult()
+        public async Task DownloadToStreamAsync_WithNullStream_ThrowsArgumentNullException()
         {
-            // Act
-            var result = await _fileSystem.DownloadToStreamAsync("test.txt", null!);
-
-            // Assert
-            Assert.False(result.Success);
-            Assert.NotNull(result.ErrorMessage);
+            await Assert.ThrowsAsync<ArgumentNullException>(() =>
+                _fileSystem.DownloadToStreamAsync("test.txt", null!));
         }
 
         [Fact]
@@ -267,7 +410,7 @@ namespace Linger.FileSystem.Tests.Local
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
 
             // Act
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream,
                 "test.txt",
                 "container1",
@@ -287,7 +430,7 @@ namespace Linger.FileSystem.Tests.Local
 
             // Act & Assert
             await Assert.ThrowsAsync<System.ArgumentException>(() =>
-                _fileSystem.UploadAsync(stream, "", "container1"));
+                _fileSystem.UploadWithNamingAsync(stream, "", "container1"));
         }
 
         [Fact]
@@ -300,13 +443,13 @@ namespace Linger.FileSystem.Tests.Local
             using var stream2 = new MemoryStream(Encoding.UTF8.GetBytes(content2));
 
             // Act
-            await _fileSystem.UploadAsync(
+            await _fileSystem.UploadWithNamingAsync(
                 stream1,
                 "test.txt",
                 "container1",
                 namingRule: NamingRule.Normal);
 
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream2,
                 "test.txt",
                 "container1",
@@ -318,7 +461,7 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task GetRealPath_WithRelativePath_ReturnsFullPath()
+        public void GetRealPath_WithRelativePath_ReturnsFullPath()
         {
             // Arrange
             var relativePath = "test/file.txt";
@@ -329,8 +472,53 @@ namespace Linger.FileSystem.Tests.Local
             File.WriteAllText(filePath, "test");
 
             // Assert
-            Assert.True(await _fileSystem.FileExistsAsync(relativePath));
+            Assert.True(_fileSystem.FileExists(relativePath));
         }
+
+        [Fact]
+        public void GetRealPath_WithSiblingPrefix_ThrowsArgumentException()
+        {
+            var siblingPath = Path.GetFullPath(_fileSystem.RootDirectoryPath + "-sibling");
+
+            Assert.Throws<ArgumentException>(() => _fileSystem.GetRealPath(Path.Combine(siblingPath, "file.txt")));
+        }
+
+        [Fact]
+        public void GetRealPath_WithParentTraversal_ThrowsArgumentException()
+        {
+            Assert.Throws<ArgumentException>(() => _fileSystem.GetRealPath(Path.Combine("..", "outside.txt")));
+        }
+
+#if NET6_0_OR_GREATER
+        [Fact]
+        public void GetRealPath_WithDirectoryReparsePoint_ThrowsIOException()
+        {
+            // 相对链接目标会基于链接所在目录解析，而非创建目标时的工作目录。
+            var targetPath = Directory.CreateDirectory(_testRootPath + "-target").FullName;
+            var linkPath = Path.Combine(_testRootPath, "linkedDirectory");
+
+            try
+            {
+                _ = Directory.CreateSymbolicLink(linkPath, targetPath);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                Directory.Delete(targetPath, true);
+                throw Xunit.Sdk.SkipException.ForSkip("The current environment does not allow creating directory symbolic links.");
+            }
+
+            try
+            {
+                Assert.True(Directory.Exists(linkPath));
+                Assert.Throws<IOException>(() => _fileSystem.GetRealPath(Path.Combine("linkedDirectory", "outside.txt")));
+            }
+            finally
+            {
+                Directory.Delete(linkPath);
+                Directory.Delete(targetPath, true);
+            }
+        }
+#endif
 
         [Fact]
         public async Task UploadAsync_WithSourceFilePathName_UploadsFile()
@@ -341,7 +529,7 @@ namespace Linger.FileSystem.Tests.Local
             File.WriteAllText(sourceFilePath, sourceContent);
 
             // Act
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadFileWithNamingAsync(
                 sourceFilePath,
                 "container1",
                 namingRule: NamingRule.Md5);
@@ -358,7 +546,7 @@ namespace Linger.FileSystem.Tests.Local
         {
             // Act & Assert
             await Assert.ThrowsAsync<FileNotFoundException>(() =>
-                _fileSystem.UploadAsync(
+                _fileSystem.UploadFileWithNamingAsync(
                     "nonexistent.txt",
                     "container1"));
         }
@@ -371,7 +559,7 @@ namespace Linger.FileSystem.Tests.Local
             using var stream = new FailingStream(content, 1); // 第一次失败，第二次成功
 
             // Act
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream,
                 "test.txt",
                 "container1",
@@ -384,6 +572,37 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
+        public async Task UploadAsync_AfterPartialFailure_RestoresInitialStreamPosition()
+        {
+            var content = Encoding.UTF8.GetBytes("xxTest Content");
+            using var stream = new PartialFailureStream(content, canSeek: true)
+            {
+                Position = 2
+            };
+
+            var result = await _fileSystem.UploadWithNamingAsync(
+                stream,
+                "test.txt",
+                "container1",
+                namingRule: NamingRule.Md5);
+
+            Assert.Equal(content.Skip(2).ToArray(), File.ReadAllBytes(result.RelativeFilePath));
+        }
+
+        [Fact]
+        public async Task UploadAsync_WithNonSeekableStream_DoesNotRetryPartialTransfer()
+        {
+            var content = Encoding.UTF8.GetBytes("Test Content");
+            using var stream = new PartialFailureStream(content, canSeek: false);
+
+            await Assert.ThrowsAsync<IOException>(() => _fileSystem.UploadWithNamingAsync(
+                stream,
+                "test.txt",
+                "container1",
+                namingRule: NamingRule.Md5));
+        }
+
+        [Fact]
         public async Task UploadAsync_ExceedingRetryCount_ThrowsOutOfRetryCountException()
         {
             // Arrange
@@ -392,7 +611,7 @@ namespace Linger.FileSystem.Tests.Local
 
             // Act & Assert
             await Assert.ThrowsAsync<OutOfRetryCountException>(() =>
-                _fileSystem.UploadAsync(
+                _fileSystem.UploadWithNamingAsync(
                     stream,
                     "test.txt",
                     "container1",
@@ -409,7 +628,7 @@ namespace Linger.FileSystem.Tests.Local
             using var stream = new MemoryStream(largeContent);
 
             // Act
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream,
                 "large.bin",
                 "container1",
@@ -429,7 +648,7 @@ namespace Linger.FileSystem.Tests.Local
             using var stream = new MemoryStream();
 
             // Act
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream,
                 "empty.txt",
                 "container1",
@@ -458,7 +677,7 @@ namespace Linger.FileSystem.Tests.Local
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
 
             // Act
-            var result = await _fileSystem.UploadAsync(
+            var result = await _fileSystem.UploadWithNamingAsync(
                 stream,
                 fileName,
                 containerName,
@@ -490,7 +709,7 @@ namespace Linger.FileSystem.Tests.Local
         #region 流工厂与元数据方法测试
 
         [Fact]
-        public async Task OpenReadAsync_WhenFileExists_ReturnsReadableStream()
+        public async Task OpenRead_WhenFileExists_ReturnsReadableStream()
         {
             // Arrange
             var content = "Test Content for OpenReadAsync";
@@ -498,7 +717,7 @@ namespace Linger.FileSystem.Tests.Local
             File.WriteAllText(filePath, content);
 
             // Act
-            using var stream = await _fileSystem.OpenReadAsync("openread.txt");
+            using var stream = _fileSystem.OpenRead("openread.txt");
 
             // Assert
             Assert.NotNull(stream);
@@ -509,22 +728,22 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task OpenReadAsync_WhenFileDoesNotExist_ThrowsFileNotFoundException()
+        public void OpenRead_WhenFileDoesNotExist_ThrowsFileNotFoundException()
         {
             // Act & Assert
-            await Assert.ThrowsAsync<FileNotFoundException>(() =>
-                _fileSystem.OpenReadAsync("nonexistent.txt"));
+            Assert.Throws<FileNotFoundException>(() =>
+                _fileSystem.OpenRead("nonexistent.txt"));
         }
 
         [Fact]
-        public async Task OpenWriteAsync_CreatesNewFile()
+        public async Task OpenWrite_CreatesNewFile()
         {
             // Arrange
             var filePath = "openwrite.txt";
             var content = "Test Content for OpenWriteAsync";
 
             // Act
-            using (var stream = await _fileSystem.OpenWriteAsync(filePath))
+            using (var stream = _fileSystem.OpenWrite(filePath))
             {
                 var bytes = Encoding.UTF8.GetBytes(content);
                 await stream.WriteAsync(bytes, 0, bytes.Length);
@@ -537,7 +756,7 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task OpenWriteAsync_WithOverwriteFalse_ThrowsWhenFileExists()
+        public void OpenWrite_WithOverwriteFalse_ThrowsWhenFileExists()
         {
             // Arrange
             var filePath = "existing.txt";
@@ -545,12 +764,12 @@ namespace Linger.FileSystem.Tests.Local
             File.WriteAllText(fullPath, "existing content");
 
             // Act & Assert
-            await Assert.ThrowsAsync<DuplicateFileException>(() =>
-                _fileSystem.OpenWriteAsync(filePath, overwrite: false));
+            Assert.Throws<DuplicateFileException>(() =>
+                _fileSystem.OpenWrite(filePath, overwrite: false));
         }
 
         [Fact]
-        public async Task OpenWriteAsync_WithOverwriteTrue_OverwritesExistingFile()
+        public async Task OpenWrite_WithOverwriteTrue_OverwritesExistingFile()
         {
             // Arrange
             var filePath = "overwrite.txt";
@@ -559,7 +778,7 @@ namespace Linger.FileSystem.Tests.Local
             var newContent = "new content";
 
             // Act
-            using (var stream = await _fileSystem.OpenWriteAsync(filePath, overwrite: true))
+            using (var stream = _fileSystem.OpenWrite(filePath, overwrite: true))
             {
                 var bytes = Encoding.UTF8.GetBytes(newContent);
                 await stream.WriteAsync(bytes, 0, bytes.Length);
@@ -570,7 +789,7 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task GetReaderAsync_WhenFileExists_ReturnsStreamReader()
+        public async Task GetReader_WhenFileExists_ReturnsStreamReader()
         {
             // Arrange
             var content = "Test Content for GetReaderAsync";
@@ -578,7 +797,7 @@ namespace Linger.FileSystem.Tests.Local
             File.WriteAllText(filePath, content);
 
             // Act
-            using var reader = await _fileSystem.GetReaderAsync("getreader.txt");
+            using var reader = _fileSystem.GetReader("getreader.txt");
 
             // Assert
             Assert.NotNull(reader);
@@ -587,7 +806,7 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task GetReaderAsync_WithEncoding_UsesSpecifiedEncoding()
+        public async Task GetReader_WithEncoding_UsesSpecifiedEncoding()
         {
             // Arrange
             var content = "中文内容测试";
@@ -595,7 +814,7 @@ namespace Linger.FileSystem.Tests.Local
             File.WriteAllText(filePath, content, Encoding.UTF8);
 
             // Act
-            using var reader = await _fileSystem.GetReaderAsync("encoding.txt", Encoding.UTF8);
+            using var reader = _fileSystem.GetReader("encoding.txt", Encoding.UTF8);
 
             // Assert
             var readContent = await reader.ReadToEndAsync();
@@ -603,14 +822,14 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task GetWriterAsync_CreatesNewFileWithContent()
+        public async Task GetWriter_CreatesNewFileWithContent()
         {
             // Arrange
             var filePath = "getwriter.txt";
             var content = "Test Content for GetWriterAsync";
 
             // Act
-            using (var writer = await _fileSystem.GetWriterAsync(filePath))
+            using (var writer = _fileSystem.GetWriter(filePath))
             {
                 await writer.WriteAsync(content);
             }
@@ -622,14 +841,14 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task GetWriterAsync_WithEncoding_UsesSpecifiedEncoding()
+        public async Task GetWriter_WithEncoding_UsesSpecifiedEncoding()
         {
             // Arrange
             var filePath = "writer_encoding.txt";
             var content = "中文内容写入测试";
 
             // Act
-            using (var writer = await _fileSystem.GetWriterAsync(filePath, encoding: Encoding.UTF8))
+            using (var writer = _fileSystem.GetWriter(filePath, encoding: Encoding.UTF8))
             {
                 await writer.WriteAsync(content);
             }
@@ -641,45 +860,7 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task IsDirectoryAsync_WhenDirectoryExists_ReturnsTrue()
-        {
-            // Arrange
-            var dirPath = Path.Combine(_testRootPath, "testdir");
-            Directory.CreateDirectory(dirPath);
-
-            // Act
-            var result = await _fileSystem.IsDirectoryAsync("testdir");
-
-            // Assert
-            Assert.True(result);
-        }
-
-        [Fact]
-        public async Task IsDirectoryAsync_WhenDirectoryDoesNotExist_ReturnsFalse()
-        {
-            // Act
-            var result = await _fileSystem.IsDirectoryAsync("nonexistentdir");
-
-            // Assert
-            Assert.False(result);
-        }
-
-        [Fact]
-        public async Task IsDirectoryAsync_WhenPathIsFile_ReturnsFalse()
-        {
-            // Arrange
-            var filePath = Path.Combine(_testRootPath, "isfile.txt");
-            File.WriteAllText(filePath, "content");
-
-            // Act
-            var result = await _fileSystem.IsDirectoryAsync("isfile.txt");
-
-            // Assert
-            Assert.False(result);
-        }
-
-        [Fact]
-        public async Task GetFileSizeAsync_WhenFileExists_ReturnsCorrectSize()
+        public void GetFileSize_WhenFileExists_ReturnsCorrectSize()
         {
             // Arrange
             var content = "Test Content for GetFileSizeAsync";
@@ -688,7 +869,7 @@ namespace Linger.FileSystem.Tests.Local
             var expectedSize = new FileInfo(filePath).Length;
 
             // Act
-            var result = await _fileSystem.GetFileSizeAsync("filesize.txt");
+            var result = _fileSystem.GetFileSize("filesize.txt");
 
             // Assert
             Assert.NotNull(result);
@@ -696,30 +877,72 @@ namespace Linger.FileSystem.Tests.Local
         }
 
         [Fact]
-        public async Task GetFileSizeAsync_WhenFileDoesNotExist_ReturnsNull()
+        public void GetFileSize_WhenFileDoesNotExist_ReturnsNull()
         {
             // Act
-            var result = await _fileSystem.GetFileSizeAsync("nonexistent.txt");
+            var result = _fileSystem.GetFileSize("nonexistent.txt");
 
             // Assert
             Assert.Null(result);
         }
 
         [Fact]
-        public async Task GetFileSizeAsync_WhenPathIsDirectory_ReturnsNull()
+        public void GetFileSize_WhenPathIsDirectory_ReturnsNull()
         {
             // Arrange
             var dirPath = Path.Combine(_testRootPath, "sizedir");
             Directory.CreateDirectory(dirPath);
 
             // Act
-            var result = await _fileSystem.GetFileSizeAsync("sizedir");
+            var result = _fileSystem.GetFileSize("sizedir");
 
             // Assert
             Assert.Null(result);
         }
 
         #endregion
+    }
+
+    internal sealed class CancelAtEndStream(byte[] bytes, CancellationTokenSource cancellation) : MemoryStream(bytes)
+    {
+#if NET8_0_OR_GREATER
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position == Length)
+            {
+                cancellation.Cancel();
+                return new ValueTask<int>(0);
+            }
+
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+#else
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (Position == Length)
+            {
+                cancellation.Cancel();
+                return Task.FromResult(0);
+            }
+
+            return base.ReadAsync(buffer, offset, count, cancellationToken);
+        }
+#endif
+    }
+
+    internal sealed class FailingAsyncReadStream : MemoryStream
+    {
+#if NET8_0_OR_GREATER
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromException<int>(new IOException("Simulated read failure."));
+        }
+#else
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return Task.FromException<int>(new IOException("Simulated read failure."));
+        }
+#endif
     }
 
     public class FailingStream : Stream
@@ -800,6 +1023,92 @@ namespace Linger.FileSystem.Tests.Local
             {
                 _internalStream.Dispose();
             }
+            base.Dispose(disposing);
+        }
+    }
+
+    internal sealed class PartialFailureStream : Stream
+    {
+        private readonly MemoryStream _innerStream;
+        private readonly bool _canSeek;
+        private bool _hasReturnedPartialData;
+        private bool _hasFailed;
+
+        public PartialFailureStream(byte[] buffer, bool canSeek)
+        {
+            _innerStream = new MemoryStream(buffer);
+            _canSeek = canSeek;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => _canSeek;
+        public override bool CanWrite => false;
+        public override long Length => _innerStream.Length;
+
+        public override long Position
+        {
+            get => _innerStream.Position;
+            set
+            {
+                if (!_canSeek)
+                {
+                    throw new NotSupportedException();
+                }
+
+                _innerStream.Position = value;
+            }
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_hasReturnedPartialData && !_hasFailed)
+            {
+                _hasFailed = true;
+                throw new IOException("Simulated failure after a partial read.");
+            }
+
+            var bytesRead = _innerStream.Read(buffer, offset, _hasReturnedPartialData ? count : Math.Min(count, 3));
+            _hasReturnedPartialData = bytesRead > 0;
+
+            return bytesRead;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(Read(buffer, offset, count));
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            if (!_canSeek)
+            {
+                throw new NotSupportedException();
+            }
+
+            return _innerStream.Seek(offset, origin);
+        }
+
+        public override void SetLength(long value)
+        {
+            throw new NotSupportedException();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            throw new NotSupportedException();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _innerStream.Dispose();
+            }
+
             base.Dispose(disposing);
         }
     }

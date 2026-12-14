@@ -1,9 +1,5 @@
 ﻿using LingerDataTableExtensions = Linger.Extensions.Data.DataTableExtensions;
 
-using System.Globalization;
-
-#pragma warning disable CS0618 // Compatibility coverage for legacy async-named wrappers.
-
 namespace Linger.UnitTests;
 
 public partial class DataTableExtensionsTests
@@ -41,45 +37,6 @@ public partial class DataTableExtensionsTests
     }
 
     [Fact]
-    public async Task ToListAsync_ReturnsListOfObjects()
-    {
-        DataTable? table = CreateTestDataTable();
-
-        List<TestClass2>? result = await table.ToListAsync<TestClass2>();
-
-        Assert.NotNull(result);
-        Assert.Equal(2, result.Count);
-        Assert.Equal(1, result[0].Int);
-        Assert.Null(result[0].NullableInt);
-        Assert.Equal("John", result[0].Name);
-        Assert.Equal(2, result[1].Int);
-        Assert.Equal(2, result[1].NullableInt);
-        Assert.Equal("Jane", result[1].Name);
-    }
-
-    [Fact]
-    public async Task ToListAsync_WithMapper_ReturnsListOfObjects()
-    {
-        DataTable? table = CreateTestDataTable();
-
-        List<TestClass2> result = await table.ToListAsync(row => new TestClass2
-        {
-            Int = Convert.ToInt32(row["Int"]),
-            Name = row["Name"]?.ToString(),
-            NullableInt = row["NullableInt"] == DBNull.Value ? null : Convert.ToInt32(row["NullableInt"])
-        });
-
-        Assert.NotNull(result);
-        Assert.Equal(2, result.Count);
-        Assert.Equal(1, result[0].Int);
-        Assert.Equal("John", result[0].Name);
-        Assert.Null(result[0].NullableInt);
-        Assert.Equal(2, result[1].Int);
-        Assert.Equal("Jane", result[1].Name);
-        Assert.Equal(2, result[1].NullableInt);
-    }
-
-    [Fact]
     public void ToList_WithMapper_ReturnsListOfObjects()
     {
         DataTable? table = CreateTestDataTable();
@@ -113,41 +70,6 @@ public partial class DataTableExtensionsTests
         });
 
         Assert.Null(result);
-    }
-
-    [Fact]
-    public void ToList_WithInvalidDateTimeValue_ThrowsInvalidCastException()
-    {
-        var table = new DataTable();
-        table.Columns.Add("DateTime", typeof(string));
-        table.Rows.Add("not a date");
-
-        var exception = Assert.Throws<InvalidCastException>(() => table.ToList<TestClass2>());
-
-        Assert.Contains("DateTime", exception.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ToList_WithZhCnDateTimeString_MapsDateTimeProperty()
-    {
-        var originalCulture = CultureInfo.CurrentCulture;
-
-        try
-        {
-            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("zh-CN");
-            var table = new DataTable();
-            table.Columns.Add("DateTime", typeof(string));
-            table.Rows.Add("2024/1/15 下午 3:04:05");
-
-            var result = table.ToList<TestClass2>();
-
-            var item = Assert.Single(result!);
-            Assert.Equal(new DateTime(2024, 1, 15, 15, 4, 5), item.DateTime);
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = originalCulture;
-        }
     }
 
     [Fact]
@@ -222,29 +144,6 @@ public partial class DataTableExtensionsTests
     }
 
     [Fact]
-    public async Task ToListAsync_WithFactoryAndColumnSetters_ReturnsListOfObjects()
-    {
-        DataTable? table = CreateTestDataTable();
-        var setters = new Dictionary<string, Action<TestClass2, object?>>
-        {
-            ["int"] = LingerDataTableExtensions.CreateColumnSetter<TestClass2, int>((x, v) => x.Int = v),
-            ["name"] = LingerDataTableExtensions.CreateColumnSetter<TestClass2, string?>((x, v) => x.Name = v),
-            ["nullableint"] = LingerDataTableExtensions.CreateColumnSetter<TestClass2, int?>((x, v) => x.NullableInt = v)
-        };
-
-        List<TestClass2> result = await table.ToListAsync(() => new TestClass2(), setters);
-
-        Assert.NotNull(result);
-        Assert.Equal(2, result.Count);
-        Assert.Equal(1, result[0].Int);
-        Assert.Equal("John", result[0].Name);
-        Assert.Null(result[0].NullableInt);
-        Assert.Equal(2, result[1].Int);
-        Assert.Equal("Jane", result[1].Name);
-        Assert.Equal(2, result[1].NullableInt);
-    }
-
-    [Fact]
     public void ToList_WithFactoryAndColumnSettersAndParameterizedConstructor_ReturnsListOfObjects()
     {
         DataTable? table = CreateTestDataTable();
@@ -282,28 +181,6 @@ public partial class DataTableExtensionsTests
         Assert.Equal(2, result.Count);
         Assert.Equal(17, result[0].TenantId);
         Assert.Equal("factory-required", result[0].Source);
-        Assert.Equal(1, result[0].Int);
-        Assert.Equal("John", result[0].Name);
-        Assert.Equal(2, result[1].Int);
-        Assert.Equal("Jane", result[1].Name);
-    }
-
-    [Fact]
-    public async Task ToListAsync_WithFactoryAndColumnSettersAndParameterizedConstructor_ReturnsListOfObjects()
-    {
-        DataTable? table = CreateTestDataTable();
-        var setters = new Dictionary<string, Action<TestClassWithConstructor, object?>>
-        {
-            ["int"] = LingerDataTableExtensions.CreateColumnSetter<TestClassWithConstructor, int>((x, v) => x.Int = v),
-            ["name"] = LingerDataTableExtensions.CreateColumnSetter<TestClassWithConstructor, string?>((x, v) => x.Name = v)
-        };
-
-        List<TestClassWithConstructor> result = await table.ToListAsync(() => new TestClassWithConstructor(tenantId: 11, source: "factory-async"), setters);
-
-        Assert.NotNull(result);
-        Assert.Equal(2, result.Count);
-        Assert.Equal(11, result[0].TenantId);
-        Assert.Equal("factory-async", result[0].Source);
         Assert.Equal(1, result[0].Int);
         Assert.Equal("John", result[0].Name);
         Assert.Equal(2, result[1].Int);
@@ -379,6 +256,31 @@ public partial class DataTableExtensionsTests
     }
 
     [Fact]
+    public void CreateColumnSetter_WithUnsupportedValue_ThrowsConversionException()
+    {
+        var original = new Uri("https://original.example");
+        var target = new UriTarget { Value = original };
+        var setter = LingerDataTableExtensions.CreateColumnSetter<UriTarget, Uri>((x, v) => x.Value = v);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => setter(target, "https://replacement.example"));
+
+        Assert.Same(original, target.Value);
+        Assert.Contains(nameof(Uri), exception.Message);
+    }
+
+    [Fact]
+    public void Paging_WithOverflowingOffset_ReturnsEmptyClone()
+    {
+        var table = CreateTestDataTable();
+
+        var result = table.Paging(int.MaxValue, 2);
+
+        Assert.NotNull(result);
+        Assert.Empty(result.Rows);
+        Assert.Equal(table.Columns.Count, result.Columns.Count);
+    }
+
+    [Fact]
     public void ClearEmptyRow_ReturnNullIfNull()
     {
         DataTable? table = null;
@@ -396,6 +298,66 @@ public partial class DataTableExtensionsTests
 
         Assert.NotNull(result);
         Assert.Equal(2, result.Rows.Count);
+    }
+
+    [Fact]
+    public void ClearEmptyRow_ModifiesTableInPlaceAndReturnsSameInstance()
+    {
+        var table = new DataTable();
+        table.Columns.Add("Name", typeof(string));
+        table.Rows.Add("John");
+        table.Rows.Add(DBNull.Value);
+
+        var result = table.ClearEmptyRow();
+
+        Assert.Same(table, result);
+        Assert.Equal(1, table.Rows.Count);
+    }
+
+    [Fact]
+    public void Join_WithDifferentKeyColumnTypes_ThrowsArgumentException()
+    {
+        var left = new DataTable();
+        left.Columns.Add("Id", typeof(int));
+        left.Rows.Add(1);
+        var right = new DataTable();
+        right.Columns.Add("Id", typeof(long));
+        right.Rows.Add(1L);
+
+        var exception = Assert.Throws<ArgumentException>(() =>
+            left.Join(right, new[] { left.Columns["Id"]! }, new[] { right.Columns["Id"]! }, false, false));
+
+        Assert.Contains("different data types", exception.Message);
+    }
+
+    [Fact]
+    public void Join_WithObjectKeyColumn_MatchesEqualValues()
+    {
+        var left = new DataTable();
+        left.Columns.Add("Code", typeof(object));
+        left.Rows.Add("A");
+        var right = new DataTable();
+        right.Columns.Add("Code", typeof(string));
+        right.Rows.Add("A");
+
+        var result = left.Join(right, new[] { left.Columns["Code"]! }, new[] { right.Columns["Code"]! }, false, false);
+
+        Assert.Equal(1, result.Rows.Count);
+    }
+
+    [Fact]
+    public void Join_WithCommaInKeyColumnName_MatchesRows()
+    {
+        var left = new DataTable();
+        left.Columns.Add("Last,First", typeof(string));
+        left.Rows.Add("Smith,John");
+        var right = new DataTable();
+        right.Columns.Add("Last,First", typeof(string));
+        right.Rows.Add("Smith,John");
+
+        var result = left.Join(right, new[] { left.Columns["Last,First"]! }, new[] { right.Columns["Last,First"]! }, false, false);
+
+        Assert.Equal(1, result.Rows.Count);
     }
 
     [Fact]
@@ -445,6 +407,33 @@ public partial class DataTableExtensionsTests
     }
 
     [Fact]
+    public void Sum_WithInvalidValue_ThrowsInvalidCastException()
+    {
+        var table = new DataTable();
+        table.Columns.Add("Value", typeof(object));
+        table.Rows.Add(1.5d);
+        table.Rows.Add("invalid");
+
+        var exception = Assert.Throws<InvalidCastException>(() => table.Sum("Value"));
+
+        Assert.Contains("Value", exception.Message);
+        Assert.Contains("1", exception.Message);
+    }
+
+    [Fact]
+    public void Sum_WithDbNull_IgnoresNullValues()
+    {
+        var table = new DataTable();
+        table.Columns.Add("Value", typeof(object));
+        table.Rows.Add(1.5d);
+        table.Rows.Add(DBNull.Value);
+
+        var result = table.Sum("Value");
+
+        Assert.Equal(1.5d, result);
+    }
+
+    [Fact]
     public void Combine_ReturnsCombinedDataTable()
     {
         DataTable? table1 = CreateTestDataTable();
@@ -454,6 +443,52 @@ public partial class DataTableExtensionsTests
 
         Assert.NotNull(result);
         Assert.Equal(4, result.Rows.Count);
+    }
+
+    [Fact]
+    public void Combine_WithDifferentColumnCounts_ThrowsArgumentException()
+    {
+        var table1 = new DataTable();
+        table1.Columns.Add("Id", typeof(int));
+        table1.Columns.Add("Name", typeof(string));
+        table1.Rows.Add(1, "existing");
+
+        var table2 = new DataTable();
+        table2.Columns.Add("Id", typeof(int));
+        table2.Rows.Add(2);
+
+        var exception = Assert.Throws<ArgumentException>(() => table1.Combine(table2));
+
+        Assert.Equal("dataTable2", exception.ParamName);
+    }
+
+    [Fact]
+    public void Combine_WithDifferentColumnTypes_ThrowsArgumentException()
+    {
+        var table1 = new DataTable();
+        table1.Columns.Add("Id", typeof(int));
+
+        var table2 = new DataTable();
+        table2.Columns.Add("Id", typeof(string));
+
+        var exception = Assert.Throws<ArgumentException>(() => table1.Combine(table2));
+
+        Assert.Equal("dataTable2", exception.ParamName);
+    }
+
+    [Fact]
+    public void Combine_WithUnchangedSourceRows_CreatesAddedRows()
+    {
+        var table1 = new DataTable();
+        table1.Columns.Add("Id", typeof(int));
+        table1.Rows.Add(1);
+        table1.AcceptChanges();
+
+        var table2 = table1.Clone();
+
+        var result = table1.Combine(table2);
+
+        Assert.Equal(DataRowState.Added, result.Rows[0].RowState);
     }
 
     [Fact]
@@ -543,6 +578,57 @@ public partial class DataTableExtensionsTests
         Assert.Equal("Jane", result.Rows[1]["Name"]);
         Assert.Equal(3, result.Rows[2]["Int_2"]);
         Assert.Equal("Doe", result.Rows[2]["Name_2"]);
+    }
+
+    [Fact]
+    public void Join_WithDuplicateRightKeys_ReturnsEveryMatchingPair()
+    {
+        var left = new DataTable();
+        left.Columns.Add("Key", typeof(int));
+        left.Columns.Add("LeftValue", typeof(string));
+        left.Rows.Add(1, "left");
+
+        var right = new DataTable();
+        right.Columns.Add("Key", typeof(int));
+        right.Columns.Add("RightValue", typeof(string));
+        right.Rows.Add(1, "right-1");
+        right.Rows.Add(1, "right-2");
+
+        var result = left.Join(
+            right,
+            new[] { left.Columns["Key"]! },
+            new[] { right.Columns["Key"]! },
+            includeLeftJoin: false,
+            includeRightJoin: false);
+
+        Assert.Equal(2, result.Rows.Count);
+        Assert.Equal("right-1", result.Rows[0]["RightValue"]);
+        Assert.Equal("right-2", result.Rows[1]["RightValue"]);
+    }
+
+    [Fact]
+    public void Join_WithDifferentKeyColumnCounts_ThrowsArgumentException()
+    {
+        var left = new DataTable();
+        left.Columns.Add("Id", typeof(int));
+        left.Columns.Add("Code", typeof(string));
+
+        var right = new DataTable();
+        right.Columns.Add("Id", typeof(int));
+
+        var exception = Assert.Throws<ArgumentException>(() => left.Join(
+            right,
+            new[] { left.Columns["Id"]!, left.Columns["Code"]! },
+            new[] { right.Columns["Id"]! },
+            includeLeftJoin: false,
+            includeRightJoin: false));
+
+        Assert.Equal("rightCols", exception.ParamName);
+    }
+
+    private sealed class UriTarget
+    {
+        public required Uri Value { get; set; }
     }
 
     private class TestClass2

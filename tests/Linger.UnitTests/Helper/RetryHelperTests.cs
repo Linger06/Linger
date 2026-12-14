@@ -16,10 +16,86 @@ public class RetryHelperTests
         var retryHelper = new RetryHelper(options);
 
         // Act
-        var result = await retryHelper.ExecuteAsync(() => Task.FromResult(42), "TestOperation");
+        var result = await retryHelper.ExecuteAsync(_ => Task.FromResult(42), "TestOperation");
 
         // Assert
         Assert.Equal(42, result);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithRetryableResult_RetriesUntilResultSucceeds()
+    {
+        var options = new RetryOptions
+        {
+            MaxRetryAttempts = 3,
+            DelayMilliseconds = 1,
+            MaxDelayMilliseconds = 1,
+            UseExponentialBackoff = false,
+            Jitter = 0
+        };
+        var retryHelper = new RetryHelper(options);
+        var attempts = 0;
+
+        var result = await retryHelper.ExecuteAsync(
+            _ => Task.FromResult(++attempts == 3),
+            shouldRetryResult: success => !success,
+            operationName: "ResultOperation");
+
+        Assert.True(result);
+        Assert.Equal(3, attempts);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenAllResultsAreRetryable_ReturnsLastResult()
+    {
+        var options = new RetryOptions
+        {
+            MaxRetryAttempts = 3,
+            DelayMilliseconds = 1,
+            MaxDelayMilliseconds = 1,
+            UseExponentialBackoff = false,
+            Jitter = 0
+        };
+        var retryHelper = new RetryHelper(options);
+        var attempts = 0;
+
+        var result = await retryHelper.ExecuteAsync(
+            _ =>
+            {
+                attempts++;
+                return Task.FromResult(false);
+            },
+            shouldRetryResult: success => !success,
+            operationName: "ResultOperation");
+
+        Assert.False(result);
+        Assert.Equal(3, attempts);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithResultPolicyAndPermanentException_DoesNotRetry()
+    {
+        var options = new RetryOptions
+        {
+            MaxRetryAttempts = 3,
+            DelayMilliseconds = 1,
+            MaxDelayMilliseconds = 1
+        };
+        var retryHelper = new RetryHelper(options);
+        var attempts = 0;
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            retryHelper.ExecuteAsync<bool>(
+                _ =>
+                {
+                    attempts++;
+                    throw new UnauthorizedAccessException("Access denied.");
+                },
+                shouldRetryResult: success => !success,
+                operationName: "ResultOperation",
+                shouldRetry: _ => false));
+
+        Assert.Equal(1, attempts);
     }
 
     [Fact]
@@ -34,12 +110,36 @@ public class RetryHelperTests
         var actualException = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
             await retryHelper.ExecuteAsync<int>(
-                () => throw exception,
+                _ => throw exception,
                 "TestOperation",
                 _ => false);
         });
 
         Assert.Same(exception, actualException);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithoutShouldRetry_ShouldNotRetry()
+    {
+        var options = new RetryOptions
+        {
+            MaxRetryAttempts = 3,
+            DelayMilliseconds = 1,
+            MaxDelayMilliseconds = 1
+        };
+        var retryHelper = new RetryHelper(options);
+        var exception = new InvalidOperationException("Test exception");
+        var attemptCount = 0;
+
+        var actualException = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            retryHelper.ExecuteAsync<int>(_ =>
+            {
+                attemptCount++;
+                throw exception;
+            }));
+
+        Assert.Same(exception, actualException);
+        Assert.Equal(1, attemptCount);
     }
 
     [Fact]
@@ -53,11 +153,12 @@ public class RetryHelperTests
         var exception = await Assert.ThrowsAsync<OutOfRetryCountException>(async () =>
             {
                 await retryHelper.ExecuteAsync<int>(
-                    () => throw new InvalidOperationException("Test exception"),
-                    "TestOperation");
+                    _ => throw new InvalidOperationException("Test exception"),
+                    "TestOperation",
+                    _ => true);
             });
 
-        Assert.Contains("已达到最大重试次数", exception.Message);
+        Assert.Contains("maximum number of attempts", exception.Message);
     }
 
     [Fact]
@@ -69,7 +170,7 @@ public class RetryHelperTests
         var operationExecuted = false;
 
         // Act
-        await retryHelper.ExecuteAsync(async () =>
+        await retryHelper.ExecuteAsync(async _ =>
         {
             await Task.Delay(1);
             operationExecuted = true;
@@ -90,11 +191,12 @@ public class RetryHelperTests
         var exception = await Assert.ThrowsAsync<OutOfRetryCountException>(async () =>
             {
                 await retryHelper.ExecuteAsync(
-                    () => throw new InvalidOperationException("Test exception"),
-                    "TestOperation");
+                    _ => throw new InvalidOperationException("Test exception"),
+                    "TestOperation",
+                    _ => true);
             });
 
-        Assert.Contains("已达到最大重试次数", exception.Message);
+        Assert.Contains("maximum number of attempts", exception.Message);
     }
 
     [Fact]
@@ -111,7 +213,7 @@ public class RetryHelperTests
         var attemptCount = 0;
 
         // Act
-        var result = await retryHelper.ExecuteAsync(async () =>
+        var result = await retryHelper.ExecuteAsync(async _ =>
         {
             attemptCount++;
             if (attemptCount < 3)
@@ -120,7 +222,7 @@ public class RetryHelperTests
             }
             await Task.Delay(1);
             return 42;
-        }, "TestOperation");
+        }, "TestOperation", _ => true);
 
         // Assert
         Assert.Equal(42, result);
@@ -154,12 +256,13 @@ public class RetryHelperTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             {
                 await retryHelper.ExecuteAsync<int>(
-                async () =>
+                async _ =>
                 {
                             await Task.Delay(1000, cts.Token);
                             return 42;
                         },
                 "TestOperation",
+                null,
                 null,
                 null,
                 cts.Token);
@@ -179,7 +282,7 @@ public class RetryHelperTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             {
                 await retryHelper.ExecuteAsync(
-                    async () => { await Task.Delay(1000, cts.Token); },
+                    async _ => { await Task.Delay(1000, cts.Token); },
                     "TestOperation",
                     null,
                     null,
@@ -207,6 +310,78 @@ public class RetryHelperTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_WithOperationCanceledNotFromCaller_RetriesWhenPolicyAllows()
+    {
+        var options = new RetryOptions
+        {
+            MaxRetryAttempts = 3,
+            DelayMilliseconds = 1,
+            MaxDelayMilliseconds = 1,
+            UseExponentialBackoff = false,
+            Jitter = 0
+        };
+        var retryHelper = new RetryHelper(options);
+        var attempts = 0;
+
+        var result = await retryHelper.ExecuteAsync(
+            _ => ++attempts == 1
+                ? Task.FromException<int>(new TaskCanceledException("HttpClient timeout"))
+                : Task.FromResult(42),
+            shouldRetry: ex => ex is TaskCanceledException);
+
+        Assert.Equal(42, result);
+        Assert.Equal(2, attempts);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenCallerCancels_DoesNotRetryEvenIfPolicyAllows()
+    {
+        var options = new RetryOptions
+        {
+            MaxRetryAttempts = 3,
+            DelayMilliseconds = 1,
+            MaxDelayMilliseconds = 1,
+            UseExponentialBackoff = false,
+            Jitter = 0
+        };
+        var retryHelper = new RetryHelper(options);
+        using var cts = new CancellationTokenSource();
+        var attempts = 0;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => retryHelper.ExecuteAsync<int>(
+            cancellationToken =>
+            {
+                attempts++;
+                cts.Cancel();
+                cancellationToken.ThrowIfCancellationRequested();
+                return Task.FromResult(42);
+            },
+            shouldRetry: _ => true,
+            cancellationToken: cts.Token));
+
+        Assert.Equal(1, attempts);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.5)]
+    [InlineData(0.999999)]
+    public void CalculateDelay_WithJitter_StaysWithinJitterRangeAndMaxDelay(double sample)
+    {
+        var options = new RetryOptions
+        {
+            DelayMilliseconds = 1000,
+            MaxDelayMilliseconds = 1000,
+            UseExponentialBackoff = false,
+            Jitter = 0.2
+        };
+
+        var delay = RetryHelper.CalculateDelay(options, 0, sample);
+
+        Assert.InRange(delay, 800, 1000);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WithLastAttemptSucceeding_ShouldReturnResult()
     {
         // Arrange
@@ -215,7 +390,7 @@ public class RetryHelperTests
         var attemptCount = 0;
 
         // Act
-        var result = await retryHelper.ExecuteAsync(async () =>
+        var result = await retryHelper.ExecuteAsync(async _ =>
         {
             attemptCount++;
             if (attemptCount < 3) // 前两次失败
@@ -224,7 +399,7 @@ public class RetryHelperTests
             }
             await Task.Delay(1);
             return 42;
-        }, "TestOperation");
+        }, "TestOperation", _ => true);
 
         // Assert
         Assert.Equal(42, result);
@@ -244,16 +419,17 @@ public class RetryHelperTests
         var exception = await Assert.ThrowsAsync<OutOfRetryCountException>(async () =>
             {
                 await retryHelper.ExecuteAsync<int>(
-                    () =>
+                    _ =>
                     {
                         attemptCount++;
                         throw new InvalidOperationException("Test exception");
                     },
-                    "TestOperation");
+                    "TestOperation",
+                    _ => true);
             });
 
         Assert.Equal(1, attemptCount);
-        Assert.Contains("已达到最大重试次数", exception.Message);
+        Assert.Contains("maximum number of attempts", exception.Message);
     }
 
     [Fact]
@@ -265,7 +441,7 @@ public class RetryHelperTests
         // Act & Assert
         await Assert.ThrowsAsync<System.ArgumentNullException>(async () =>
         {
-            await retryHelper.ExecuteAsync<int>((Func<Task<int>>)null!, "TestOperation");
+            await retryHelper.ExecuteAsync<int>((Func<CancellationToken, Task<int>>)null!, "TestOperation");
         });
     }
 
@@ -278,7 +454,7 @@ public class RetryHelperTests
         // Act & Assert
         await Assert.ThrowsAsync<System.ArgumentNullException>(async () =>
         {
-            await retryHelper.ExecuteAsync((Func<Task>)null!, "TestOperation");
+            await retryHelper.ExecuteAsync((Func<CancellationToken, Task>)null!, "TestOperation");
         });
     }
 
@@ -290,7 +466,7 @@ public class RetryHelperTests
         var attemptCount = 0;
 
         // Act
-        var result = await retryHelper.ExecuteAsync(async () =>
+        var result = await retryHelper.ExecuteAsync(async _ =>
         {
             attemptCount++;
             if (attemptCount < 2)
@@ -299,7 +475,7 @@ public class RetryHelperTests
             }
             await Task.Delay(1);
             return 42;
-        }, "TestOperation");
+        }, "TestOperation", _ => true);
 
         // Assert
         Assert.Equal(42, result);
@@ -323,7 +499,7 @@ public class RetryHelperTests
         var sw = new Stopwatch();
 
         // Act
-        await retryHelper.ExecuteAsync(async () =>
+        await retryHelper.ExecuteAsync(async _ =>
             {
                 if (attemptCount > 0)
                 {
@@ -339,7 +515,7 @@ public class RetryHelperTests
                 }
 
                 await Task.Delay(1);
-            }, "TestOperation");
+            }, "TestOperation", _ => true);
 
         // Assert
         Assert.Equal(5, attemptCount);
@@ -358,7 +534,9 @@ public class RetryHelperTests
 
         // Act
         var ex = await Assert.ThrowsAsync<OutOfRetryCountException>(async () =>
-            await retryHelper.ExecuteAsync<int>(() => throw new InvalidOperationException("fail"))
+            await retryHelper.ExecuteAsync<int>(
+                _ => throw new InvalidOperationException("fail"),
+                shouldRetry: _ => true)
         );
 
         // Assert: message should contain part of the lambda expression text
@@ -370,7 +548,7 @@ public class RetryHelperTests
     {
         var options = new RetryOptions { MaxRetryAttempts = 0 };
         var helper = new RetryHelper(options);
-        var ex = Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await helper.ExecuteAsync(() => Task.FromResult(1))).Result;
+        var ex = Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await helper.ExecuteAsync(_ => Task.FromResult(1))).Result;
         Assert.Equal("MaxRetryAttempts", ex.ParamName);
     }
 
@@ -379,7 +557,7 @@ public class RetryHelperTests
     {
         var options = new RetryOptions { DelayMilliseconds = 0 };
         var helper = new RetryHelper(options);
-        var ex = Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await helper.ExecuteAsync(() => Task.FromResult(1))).Result;
+        var ex = Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await helper.ExecuteAsync(_ => Task.FromResult(1))).Result;
         Assert.Equal("DelayMilliseconds", ex.ParamName);
     }
 
@@ -388,7 +566,7 @@ public class RetryHelperTests
     {
         var options = new RetryOptions { DelayMilliseconds = 100, MaxDelayMilliseconds = 50 };
         var helper = new RetryHelper(options);
-        var ex = Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await helper.ExecuteAsync(() => Task.FromResult(1))).Result;
+        var ex = Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await helper.ExecuteAsync(_ => Task.FromResult(1))).Result;
         Assert.Equal("MaxDelayMilliseconds", ex.ParamName);
     }
 
@@ -399,7 +577,7 @@ public class RetryHelperTests
     {
         var options = new RetryOptions { Jitter = jitter };
         var helper = new RetryHelper(options);
-        var ex = Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await helper.ExecuteAsync(() => Task.FromResult(1))).Result;
+        var ex = Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await helper.ExecuteAsync(_ => Task.FromResult(1))).Result;
         Assert.Equal("Jitter", ex.ParamName);
     }
 
@@ -414,10 +592,10 @@ public class RetryHelperTests
             Jitter = 0
         };
         var helper = new RetryHelper(options);
-        helper.ExecuteAsync(() => Task.FromResult(0)).GetAwaiter().GetResult();
+        helper.ExecuteAsync(_ => Task.FromResult(0)).GetAwaiter().GetResult();
         options.Jitter = 1;
         options.MaxDelayMilliseconds = 2; // > DelayMilliseconds
         helper = new RetryHelper(options);
-        helper.ExecuteAsync(() => Task.FromResult(0)).GetAwaiter().GetResult();
+        helper.ExecuteAsync(_ => Task.FromResult(0)).GetAwaiter().GetResult();
     }
 }

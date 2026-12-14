@@ -13,6 +13,11 @@ namespace Linger.Excel.Npoi;
 public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger = null)
     : ExcelBase<IWorkbook, ISheet>(options, logger)
 {
+    internal static string WriteWorkbookToFile(IWorkbook workbook, string path)
+    {
+        return WriteExcelFile(path, stream => workbook.Write(stream, true));
+    }
+
     // 添加基类要求的方法实现
     protected override IWorkbook OpenWorkbook(Stream stream, CancellationToken cancellationToken)
     {
@@ -178,83 +183,46 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
     private void WriteValueToCell(IWorkbook workbook, IRow row, int columnIndex, object? value, Type valueType, Dictionary<Type, ICellStyle> styleCache)
     {
         var cell = row.CreateCell(columnIndex);
+        var cellValue = NormalizeExcelCellValue(value, valueType);
 
-        if (value is null or DBNull)
+        switch (cellValue.Kind)
         {
-            cell.SetCellValue(string.Empty);
-            return;
-        }
-
-        var actualType = Nullable.GetUnderlyingType(valueType) ?? valueType;
-        switch (Type.GetTypeCode(actualType))
-        {
-            case TypeCode.DateTime:
-                WriteDateValue(workbook, cell, value, styleCache);
+            case ExcelCellValueKind.Empty:
+                cell.SetCellValue(string.Empty);
+                return;
+            case ExcelCellValueKind.DateTime:
+                cell.SetCellValue((DateTime)cellValue.Value!);
+                cell.CellStyle = GetOrCreateDataStyle(
+                    workbook,
+                    styleCache,
+                    typeof(DateTime),
+                    Options.StyleOptions.DataStyle.DateFormat);
                 break;
-            case TypeCode.Boolean:
-                cell.SetCellValue(value is bool boolean
-                    ? boolean
-                    : bool.TryParse(value.ToString(), out var parsedBoolean) && parsedBoolean);
+            case ExcelCellValueKind.Boolean:
+                cell.SetCellValue((bool)cellValue.Value!);
                 break;
-            case TypeCode.Byte:
-            case TypeCode.SByte:
-            case TypeCode.Int16:
-            case TypeCode.UInt16:
-            case TypeCode.Int32:
-            case TypeCode.UInt32:
-            case TypeCode.Int64:
-            case TypeCode.UInt64:
-                cell.SetCellValue(value.ToLongOrDefault());
+            case ExcelCellValueKind.Integer:
+                cell.SetCellValue((long)cellValue.Value!);
                 cell.CellStyle = GetOrCreateDataStyle(
                     workbook,
                     styleCache,
                     typeof(int),
                     Options.StyleOptions.DataStyle.IntegerFormat);
                 break;
-            case TypeCode.Decimal:
-            case TypeCode.Double:
-            case TypeCode.Single:
-                cell.SetCellValue(value.ToDouble());
+            case ExcelCellValueKind.Decimal:
+                cell.SetCellValue((double)cellValue.Value!);
                 cell.CellStyle = GetOrCreateDataStyle(
                     workbook,
                     styleCache,
                     typeof(double),
                     Options.StyleOptions.DataStyle.DecimalFormat);
                 break;
-            default:
-                cell.SetCellValue(value.ToString());
+            case ExcelCellValueKind.Text:
+                cell.SetCellValue((string)cellValue.Value!);
                 break;
         }
 
         DrawBorder(cell);
-    }
-
-    private void WriteDateValue(
-        IWorkbook workbook,
-        ICell cell,
-        object value,
-        Dictionary<Type, ICellStyle> styleCache)
-    {
-        var dateValue = value switch
-        {
-            DateTime dateTime => dateTime,
-            double numericDate => DateTime.FromOADate(numericDate),
-            _ when DateTime.TryParse(value.ToString(), out var parsedDate) => parsedDate,
-            _ => DateTime.MinValue
-        };
-
-        if (dateValue == DateTime.MinValue)
-        {
-            cell.SetCellValue(string.Empty);
-            return;
-        }
-
-        cell.SetCellValue(dateValue);
-        cell.CellStyle = GetOrCreateDataStyle(
-            workbook,
-            styleCache,
-            typeof(DateTime),
-            Options.StyleOptions.DataStyle.DateFormat);
     }
 
     private static ICellStyle GetOrCreateDataStyle(
@@ -287,7 +255,7 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
             case CellType.Numeric:
                 if (DateUtil.IsCellDateFormatted(cell))
                 {
-                    return GetExcelCellValue(cell.NumericCellValue, true);
+                    return GetExcelDateCellValue(cell);
                 }
 
                 return GetExcelCellValue(cell.NumericCellValue);
@@ -301,7 +269,7 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
                     case CellType.Numeric:
                         if (DateUtil.IsCellDateFormatted(cell))
                         {
-                            return GetExcelCellValue(cell.NumericCellValue, true);
+                            return GetExcelDateCellValue(cell);
                         }
 
                         return GetExcelCellValue(cell.NumericCellValue);
@@ -318,6 +286,16 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
             default:
                 return DBNull.Value;
         }
+    }
+
+    private object GetExcelDateCellValue(ICell cell)
+    {
+        if (cell.DateCellValue is not { } dateValue)
+        {
+            return DBNull.Value;
+        }
+
+        return GetExcelCellValue(dateValue, true);
     }
 
     /// <summary>
@@ -469,57 +447,20 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
 
         var styleCache = new Dictionary<Type, ICellStyle>();
 
-        if (ShouldUseBatchWrite(dataTable.Rows.Count))
+        var columnTypes = new Type[dataTable.Columns.Count];
+        for (var i = 0; i < dataTable.Columns.Count; i++)
         {
-            var columnTypes = new Type[dataTable.Columns.Count];
-
-            for (var i = 0; i < dataTable.Columns.Count; i++)
-            {
-                columnTypes[i] = dataTable.Columns[i].DataType;
-            }
-
-            for (var batchStart = 0; batchStart < dataTable.Rows.Count; batchStart += Options.BatchSize)
-            {
-                var batchSize = GetBatchSize(dataTable.Rows.Count - batchStart);
-                var cellValues = new object?[batchSize, dataTable.Columns.Count];
-
-                Parallel.For(0, batchSize, batchOffset =>
-                {
-                    var rowIndex = batchStart + batchOffset;
-                    for (var columnIndex = 0; columnIndex < dataTable.Columns.Count; columnIndex++)
-                    {
-                        cellValues[batchOffset, columnIndex] = dataTable.Rows[rowIndex][columnIndex];
-                    }
-                });
-
-                for (var batchOffset = 0; batchOffset < batchSize; batchOffset++)
-                {
-                    var rowIndex = batchStart + batchOffset;
-                    var dataRow = worksheet.CreateRow(rowIndex + startRowIndex + 1);
-                    for (var columnIndex = 0; columnIndex < dataTable.Columns.Count; columnIndex++)
-                    {
-                        WriteValueToCell(
-                            workbook,
-                            dataRow,
-                            columnIndex,
-                            cellValues[batchOffset, columnIndex],
-                            columnTypes[columnIndex],
-                            styleCache);
-                    }
-                }
-            }
+            columnTypes[i] = dataTable.Columns[i].DataType;
         }
-        else
+
+        var nextRow = startRowIndex + 1;
+        foreach (var sourceRow in GetExportRows(dataTable))
         {
-            // 顺序处理小数据集
-            for (var i = 0; i < dataTable.Rows.Count; i++)
+            var dataRow = worksheet.CreateRow(nextRow++);
+            for (var columnIndex = 0; columnIndex < dataTable.Columns.Count; columnIndex++)
             {
-                var dataRow = worksheet.CreateRow(i + startRowIndex + 1);
-                for (var j = 0; j < dataTable.Columns.Count; j++)
-                {
-                    var value = dataTable.Rows[i][j];
-                    WriteValueToCell(workbook, dataRow, j, value, dataTable.Columns[j].DataType, styleCache);
-                }
+                var value = sourceRow[columnIndex];
+                WriteValueToCell(workbook, dataRow, columnIndex, value, columnTypes[columnIndex], styleCache);
             }
         }
     }
@@ -529,17 +470,30 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
     /// </summary>
     protected override void ApplyWorksheetFormatting(ISheet worksheet, int rowCount, int columnCount)
     {
-        // 设置所有单元格自动适应宽度
         if (Options.AutoFitColumns)
         {
+            // NPOI 以 1/256 个字符为列宽单位。
+            const int minimumColumnWidth = 12 * 256;
+            var fontWarningLogged = false;
             for (var i = 0; i < columnCount; i++)
             {
-                worksheet.AutoSizeColumn(i);
-                // 确保最小列宽
-                var width = worksheet.GetColumnWidth(i);
-                if (width < 256 * 12) // 约12个字符宽
+                try
                 {
-                    worksheet.SetColumnWidth(i, 256 * 12);
+                    worksheet.AutoSizeColumn(i);
+                }
+                catch (SixLabors.Fonts.MissingFontTableException ex)
+                {
+                    // 字体缺表只影响当前列的测量，不应中断导出或缩小已有列宽。
+                    if (!fontWarningLogged)
+                    {
+                        Logger.LogWarning(ex, "Cannot auto-size columns with missing font table {FontTable}. Preserving at least the minimum column width.", ex.Table);
+                        fontWarningLogged = true;
+                    }
+                }
+
+                if (worksheet.GetColumnWidth(i) < minimumColumnWidth)
+                {
+                    worksheet.SetColumnWidth(i, minimumColumnWidth);
                 }
             }
         }
@@ -568,14 +522,12 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
     }
 
     /// <summary>
-    /// 保存工作簿到内存流
+    /// 将工作簿写入目标流。
     /// </summary>
-    protected override MemoryStream SaveWorkbookToStream(IWorkbook workbook)
+    protected override void WriteWorkbook(IWorkbook workbook, Stream destination)
     {
-        var ms = new MemoryStream();
-        workbook.Write(ms, true);
-        ms.Position = 0;
-        return ms;
+        ArgumentNullException.ThrowIfNull(destination);
+        workbook.Write(destination, true);
     }
 
     /// <summary>
@@ -598,50 +550,41 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
 
         var styleCache = new Dictionary<Type, ICellStyle>();
 
-        if (ShouldUseBatchWrite(list.Count))
+        for (var rowIndex = 0; rowIndex < list.Count; rowIndex++)
         {
-            Logger.LogDebug("使用分批处理导出 {Count} 条记录", list.Count);
-
-            for (var batchStart = 0; batchStart < list.Count; batchStart += Options.BatchSize)
+            var dataRow = worksheet.CreateRow(rowIndex + startRowIndex + 1);
+            for (var columnIndex = 0; columnIndex < exportProperties.Length; columnIndex++)
             {
-                var batchSize = GetBatchSize(list.Count - batchStart);
-                var cellValues = new object?[batchSize, exportProperties.Length];
-
-                Parallel.For(0, batchSize, batchOffset =>
-                {
-                    var rowIndex = batchStart + batchOffset;
-                    for (var columnIndex = 0; columnIndex < exportProperties.Length; columnIndex++)
-                    {
-                        cellValues[batchOffset, columnIndex] = exportProperties[columnIndex].GetValue(list[rowIndex]);
-                    }
-                });
-
-                for (var batchOffset = 0; batchOffset < batchSize; batchOffset++)
-                {
-                    var rowIndex = batchStart + batchOffset;
-                    var dataRow = worksheet.CreateRow(rowIndex + startRowIndex + 1);
-                    for (var columnIndex = 0; columnIndex < exportProperties.Length; columnIndex++)
-                    {
-                        WriteValueToCell(workbook, dataRow, columnIndex, cellValues[batchOffset, columnIndex],
-                            exportProperties[columnIndex].PropertyType,
-                            styleCache);
-                    }
-                }
+                var property = exportProperties[columnIndex];
+                WriteValueToCell(workbook, dataRow, columnIndex, property.GetValue(list[rowIndex]),
+                    property.PropertyType,
+                    styleCache);
             }
         }
-        else
+    }
+
+    /// <summary>
+    /// 使用显式列定义直接写入集合数据行。
+    /// </summary>
+    protected override void ProcessCollectionRows<T>(ISheet worksheet, IReadOnlyList<T> items,
+        IReadOnlyList<ExcelExportColumn<T>> columns, int startRowIndex)
+    {
+        var workbook = worksheet.Workbook;
+        var styleCache = new Dictionary<Type, ICellStyle>();
+
+        for (var rowIndex = 0; rowIndex < items.Count; rowIndex++)
         {
-            // 顺序处理小数据集
-            for (var i = 0; i < list.Count; i++)
+            var dataRow = worksheet.CreateRow(rowIndex + startRowIndex + 1);
+            for (var columnIndex = 0; columnIndex < columns.Count; columnIndex++)
             {
-                var dataRow = worksheet.CreateRow(i + startRowIndex + 1);
-                for (var j = 0; j < exportProperties.Length; j++)
-                {
-                    var property = exportProperties[j];
-                    WriteValueToCell(workbook, dataRow, j, property.GetValue(list[i]),
-                        property.PropertyType,
-                        styleCache);
-                }
+                var column = columns[columnIndex];
+                WriteValueToCell(
+                    workbook,
+                    dataRow,
+                    columnIndex,
+                    GetExportValue(column, items[rowIndex]),
+                    column.DataType,
+                    styleCache);
             }
         }
     }

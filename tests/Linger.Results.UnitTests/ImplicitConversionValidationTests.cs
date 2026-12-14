@@ -1,5 +1,7 @@
 namespace Linger.Results.UnitTests;
 
+#pragma warning disable CS0618
+
 /// <summary>
 /// 验证Result模式的隐式转换功能
 /// </summary>
@@ -36,6 +38,17 @@ public class ImplicitConversionValidationTests
         Assert.Equal(ResultStatus.Error, nonGenericResult.Status);
         Assert.Single(nonGenericResult.Errors);
         Assert.Equal("Test error", nonGenericResult.Errors.First().Message);
+    }
+
+    [Fact]
+    public void ResultT_To_Result_NotFoundConversionShouldPreserveStatus()
+    {
+        Result<TestUser> genericResult = Result<TestUser>.NotFound("User not found");
+
+        Result nonGenericResult = genericResult;
+
+        Assert.Equal(ResultStatus.NotFound, nonGenericResult.Status);
+        Assert.Equal("User not found", nonGenericResult.FirstError.Message);
     }
 
     [Fact]
@@ -149,3 +162,5 @@ public class ImplicitConversionValidationTests
 
     private record TestUser(string Name, string Email);
 }
+
+#pragma warning restore CS0618

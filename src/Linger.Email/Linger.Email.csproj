@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">    
     <PropertyGroup>
-        <TargetFrameworks>net10.0;net9.0;net8.0;netstandard2.0</TargetFrameworks>
-        <Version>1.6.4</Version>
+        <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;netstandard2.0</TargetFrameworks>
         <Description>
             Framework-agnostic email sending library built on MailKit.
             Provides SMTP transport, message composition, attachment handling, and asynchronous sending across multiple .NET frameworks.
@@ -18,10 +17,6 @@
 
     <ItemGroup>
       <ProjectReference Include="..\Linger\Linger.csproj" />
-    </ItemGroup>
-
-    <ItemGroup>
-      <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.301" />
     </ItemGroup>
 
 </Project>

@@ -1,0 +1,9 @@
+global using System.Data;
+global using System.Text;
+global using System.Text.Json;
+global using Linger.Extensions;
+global using Linger.Extensions.Core;
+global using Linger.Extensions.Data;
+global using Linger.Json;
+global using Linger.Json.JsonConverter;
+global using Xunit;

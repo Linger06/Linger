@@ -1,224 +1,260 @@
 # Linger.DataAccess
 
-核心数据访问库，提供数据库抽象和通用数据库操作。
-
-## 功能特性
-
-- **数据库抽象**: 提供程序无关的数据库访问
-- **CRUD 操作**: 完整的创建、读取、更新、删除操作
-- **异步支持**: 完整 async/await 支持
-- **多种数据类型**: 支持 DataTable、DataSet 和实体对象
-- **事务支持**: 内置事务管理
-- **SQL 构建器**: 动态 SQL 生成助手
-- **批量操作**: 高性能批量数据插入接口
-- **分批查询**: 拆分超大参数列表（默认 batchSize = 1000），支持参数化与 Raw 版本
-
-## 支持的 .NET 版本
-
-- .NET 10.0
-- .NET 9.0
-- .NET 8.0
-- .NET Framework 4.7.2+
+`Linger.DataAccess` 是基于 ADO.NET 的轻量数据访问组件，提供 SQL 与存储过程执行、同步/异步查询、对象映射、
+事务和参数化分批查询。它不依赖 ORM，所有 SQL 和参数均由调用方明确提供。
 
 ## 安装
 
-通常不直接安装本库，而是通过安装具体数据库实现包间接引用：
+通常只需安装对应数据库的实现包，它会同时引入核心包：
 
-```bash
-# SQL Server
+| 数据库 | NuGet 包 | 入口类型 |
+| --- | --- | --- |
+| SQL Server | `Linger.DataAccess.SqlServer` | `SqlServerHelper` |
+| SQLite | `Linger.DataAccess.Sqlite` | `SqliteHelper` |
+| Oracle | `Linger.DataAccess.Oracle` | `OracleHelper` |
+| 其他 ADO.NET Provider | `Linger.DataAccess` | `Database` |
+
+以 SQL Server 为例：
+
+```powershell
 dotnet add package Linger.DataAccess.SqlServer
-
-# Oracle
-dotnet add package Linger.DataAccess.Oracle
-
-# SQLite
-dotnet add package Linger.DataAccess.Sqlite
 ```
 
-## 核心接口
+## 快速开始
 
-### IDatabase
-高频接口分组（最常用）：
+```csharp
+using System.Data;
+using Linger.DataAccess.SqlServer;
+using Microsoft.Data.SqlClient;
 
-- 执行命令：`ExecuteBySql(...)`、`ExecuteByProc(...)`
-- 表/数据集查询：`Query(...)`、`QueryTable(...)`、`QueryAsync(...)`、`QueryTableAsync(...)`
-- 列表/实体映射：`FindListBySql<T>(...)`、`FindEntityBySql<T>(...)`
-- 标量助手：`FindCountBySql(...)`、`FindMaxBySql(...)`
-- 超大 `IN` 列表分批查询：`QueryInBatches(...)`、`QueryInBatchesAsync(...)`
+using var database = new SqlServerHelper(connectionString)
+{
+    CommandTimeout = 30,
+};
 
-完整 API 以源码为准：
+DataTable users = database.QueryTable(
+    "SELECT Id, Name FROM dbo.Users WHERE Active = @active",
+    new SqlParameter("@active", true));
+```
 
-- `IDatabase`： [IDatabase.cs](IDatabase.cs)
-- `IBaseDatabase`： [IBaseDatabase.cs](IBaseDatabase.cs)
-- `Database` 实现： [Database.cs](Database.cs)
-
-### IProvider
-不同数据库引擎的提供程序抽象。
-
-- 提供程序契约： [IProvider.cs](IProvider.cs)
-- 底层执行基类： [BaseDatabase.cs](BaseDatabase.cs)
-
-## 基本用法
+使用其他 Provider 时，也可以直接传入标准 `DbProviderFactory`：
 
 ```csharp
 using Linger.DataAccess;
+using Microsoft.Data.SqlClient;
 
-// 查询列表
-var users = database.FindListBySql<User>("SELECT * FROM Users WHERE Active = 1");
-var userTable = await database.FindTableBySqlAsync("SELECT * FROM Users");
-
-// 分批查询（默认每批 1000）
-var ids = Enumerable.Range(1, 5000).Select(i => i.ToString()).ToList();
-var dt = database.QueryInBatches("SELECT * FROM Users WHERE Id IN ({0})", ids);
-
-// 自定义批大小
-var dt500 = database.QueryInBatches("SELECT * FROM Users WHERE Id IN ({0})", ids, 500);
-
-// Raw 版本（仅可信数字 ID）
-var dtRaw = database.QueryInBatchesRaw("SELECT * FROM Users WHERE Id IN ({0})", ids, 800, quote: false);
-
-// 异步参数化版本
-var dtAsync = await database.QueryInBatchesAsync("SELECT * FROM Users WHERE Id IN ({0})", ids, 750);
-
-// 执行命令
-int affected = database.ExecuteBySql("UPDATE Users SET LastLogin = GETDATE()");
-
-// 计数操作
-int userCount = await database.FindCountBySqlAsync("SELECT COUNT(*) FROM Users");
+using var database = new Database(SqlClientFactory.Instance, connectionString);
 ```
 
-## 分批查询
+所有数据库参数都使用对应驱动提供的 `DbParameter`，不要把值拼接进 SQL。
 
-针对超大 IN 列表（成千上万 ID），单条 SQL 可能过长或性能下降。分批查询助手自动拆分并合并结果。
+## 功能概览
+
+| 场景 | 主要 API |
+| --- | --- |
+| 查询 `DataSet` / `DataTable` | `Query`、`QueryTable` |
+| 查询列表或单个对象 | `FindListBySql`、`FindEntityBySql` |
+| 判断是否有数据或查询数量 | `HasRows`、`FindCountBySql` |
+| 执行 SQL 或存储过程 | `ExecuteBySql`、`ExecuteByProc` |
+| 流式读取 | 直接使用数据库 Provider 的 ADO.NET API |
+| 执行底层 ADO.NET 命令 | `ExecuteNonQuery`、`ExecuteScalar`、`GetDataSet` |
+| 管理环境事务 | `BeginTrans`、`Commit`、`Rollback` |
+| 在独立事务中批量执行 SQL | `ExecuteTransaction` |
+| 拆分超长 `IN` 参数 | `QueryInBatches` |
+
+列表查询、存在性检查、计数、SQL/存储过程执行和环境事务均提供带 `CancellationToken` 的异步版本。
+
+## 查询结果集
+
+`Query` 返回全部结果集，`QueryTable` 只返回第一个结果集：
 
 ```csharp
-// 参数化（安全）
-var result = database.QueryInBatches(
-    "SELECT * FROM Orders WHERE OrderId IN ({0})",
-    orderIds); // 默认 batchSize = 1000
+DataSet allResults = database.Query(
+    "SELECT * FROM dbo.Users; SELECT * FROM dbo.Roles");
 
-// Raw（仅可信常量值）
-var resultRaw = database.QueryInBatchesRaw(
-    "SELECT * FROM Orders WHERE OrderId IN ({0})",
-    orderIds, 500, quote: false);
+DataTable users = database.QueryTable(
+    "SELECT Id, Name FROM dbo.Users WHERE Active = @active",
+    new SqlParameter("@active", true));
 ```
 
-指南：
-- 在 sql 中使用 {0} 作为占位符注入当前批次。
-- 优先使用参数化方法以防 SQL 注入。
-- Raw 仅用于完全可信的内部生成值（尤其是数字 ID）。
-- 调整 batchSize 以权衡网络往返与 SQL 长度限制。
+由于 ADO.NET 的 `DataSet`、`DataTable` 填充 API 是同步的，这两个物化方法只提供同步版本。异步查询可使用
+`FindListBySqlAsync`；需要流式读取时直接使用数据库 Provider 的 ADO.NET API。
 
-返回值：
-- 所有分批方法合并为一个 DataTable，结构取首个非空批次的列模式。
+## 查询对象
 
-## 事务契约
-
-在调用 `BaseDatabase` / `IBaseDatabase` 的底层事务重载时：
-
-- `transaction.Connection` 必须已附着且非 null。
-- 对已分离/已释放连接的事务对象，会抛出 `ArgumentNullException`。
-- 事务重载实际执行所用连接始终来自 `transaction.Connection`。
+按查询列名和公开可写属性名自动映射：
 
 ```csharp
-// 正确：transaction 绑定在同一个已打开连接上
-using var conn = provider.CreateConnection(connString);
-conn.Open();
-using var tx = conn.BeginTransaction();
-_ = baseDatabase.ExecuteNonQuery(tx, CommandType.Text, "UPDATE Users SET Active = 1 WHERE Id = @Id", param);
+List<User> users = await database.FindListBySqlAsync<User>(
+    "SELECT Id, Name FROM dbo.Users WHERE Active = @active",
+    [new SqlParameter("@active", true)],
+    cancellationToken);
 
-// 错误：detached transaction 会抛 ArgumentNullException
-// _ = baseDatabase.ExecuteNonQuery(detachedTx, CommandType.Text, "UPDATE ...", param);
+User? user = database.FindEntityBySql<User>(
+    "SELECT Id, Name FROM dbo.Users WHERE Id = @id",
+    new SqlParameter("@id", userId));
 ```
 
-## 架构
-
-此库为特定数据库实现提供基础：
-
-- **Linger.DataAccess.SqlServer** - SQL Server 实现
-- **Linger.DataAccess.Oracle** - Oracle 实现
-- **Linger.DataAccess.Sqlite** - SQLite 实现
-
-## 核心组件
-
-### Database 类
-`IDatabase` 接口的基础实现，提供通用数据库操作。
-
-### BaseDatabase 类
-连接管理与参数处理等核心功能。
-
-### SqlBuilder 类
-用于安全构建动态 SQL。
-
-## 异步/等待最佳实践
-
-### 真正的异步实现 ✅
-
-本库中的所有异步方法均使用**真正的异步 I/O** 操作，而非 `Task.Run` 包装：
+需要控制字段转换，或项目启用了 Native AOT / trimming 时，使用显式映射函数：
 
 ```csharp
-// ✅ 真正异步 - I/O 期间释放线程
-public async Task<bool> ExistsAsync(string sql, CancellationToken ct = default)
+List<User> users = await database.FindListBySqlAsync(
+    "SELECT Id, Name FROM dbo.Users",
+    record => new User(record.GetInt32(0), record.GetString(1)),
+    cancellationToken: cancellationToken);
+```
+
+## 判断存在和计数
+
+只关心是否存在记录时使用 `HasRows`，它读取第一行后立即停止；需要实际数量时使用 `FindCountBySql`：
+
+```csharp
+bool exists = await database.HasRowsAsync(
+    "SELECT 1 FROM dbo.Users WHERE Email = @email",
+    [new SqlParameter("@email", email)],
+    cancellationToken);
+
+int count = await database.FindCountBySqlAsync(
+    "SELECT COUNT(*) FROM dbo.Users WHERE Active = @active",
+    [new SqlParameter("@active", true)],
+    cancellationToken);
+```
+
+## 执行 SQL 和存储过程
+
+```csharp
+int affected = await database.ExecuteBySqlAsync(
+    "UPDATE dbo.Users SET Name = @name WHERE Id = @id",
+    [
+        new SqlParameter("@name", name),
+        new SqlParameter("@id", userId),
+    ],
+    cancellationToken);
+
+int procAffected = await database.ExecuteByProcAsync(
+    "dbo.DisableUser",
+    [new SqlParameter("@id", userId)],
+    cancellationToken);
+
+DataTable procResult = database.FindTableByProc(
+    "dbo.GetUsers",
+    new SqlParameter("@active", true));
+```
+
+需要直接使用 `CommandType` 时，可以调用底层 API：
+
+```csharp
+object? value = await database.ExecuteScalarAsync(
+    CommandType.Text,
+    "SELECT MAX(Id) FROM dbo.Users",
+    cancellationToken: cancellationToken);
+```
+
+## 流式读取
+
+流式读取需要同时管理 Connection、Command 和 Reader，因此直接使用数据库 Provider 的原生 API，
+让三个资源的所有权都在调用方作用域内明确可见：
+
+```csharp
+using var connection = new SqlConnection(connectionString);
+await connection.OpenAsync(cancellationToken);
+
+using SqlCommand command = connection.CreateCommand();
+command.CommandText = "SELECT Name FROM dbo.Users WHERE Active = @active";
+command.Parameters.Add(new SqlParameter("@active", true));
+
+using SqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+
+var names = new List<string>();
+while (await reader.ReadAsync(cancellationToken))
 {
-    var count = await FindCountBySqlAsync(sql).ConfigureAwait(false);
-    return count > 0;
+    names.Add(reader.GetString(0));
 }
+```
 
-// ❌ 伪异步（本库不使用）
-// Task.Run 只是包装同步阻塞代码
-public Task<bool> BadExistsAsync(string sql)
+`Linger.DataAccess` 不公开只返回裸 `DbDataReader` 的方法，因为组件在内部创建 Command 和 Connection 后，
+仅返回 Reader 无法向调用方完整表达另外两个资源的所有权。`QueryTable`、`FindListBySql` 等高层方法仍由
+组件在内部完整释放相关资源。
+
+## 事务
+
+### 环境事务
+
+调用 `BeginTrans` 后，同一个 `database` 实例上不带事务参数的方法会自动加入该事务：
+
+```csharp
+database.BeginTrans();
+try
 {
-    return Task.Run(() => FindCountBySql(sql)); // 浪费线程池线程
+    database.ExecuteBySql(
+        "UPDATE dbo.Accounts SET Balance = Balance - @amount WHERE Id = @id",
+        new SqlParameter("@amount", amount),
+        new SqlParameter("@id", sourceId));
+
+    database.ExecuteBySql(
+        "UPDATE dbo.Accounts SET Balance = Balance + @amount WHERE Id = @id",
+        new SqlParameter("@amount", amount),
+        new SqlParameter("@id", targetId));
+
+    database.Commit();
+}
+catch
+{
+    database.Rollback();
+    throw;
 }
 ```
 
-### 性能优势
+在 .NET 8 及更高版本，`BeginTransAsync`、`CommitAsync` 和 `RollbackAsync` 提供对应的异步操作；.NET Framework 4.7.2 请使用同步事务 API，避免将同步事务伪装为异步操作。`Commit`、`Rollback` 后连接由组件释放。
 
-| 指标 | 同步方法 | 伪异步 (Task.Run) | 真正异步 ✅ |
-|------|---------|------------------|-------------|
-| **线程使用** | 阻塞 1 个线程 | 占用 1 个线程池线程 | I/O 期间不占用线程 |
-| **并发能力** | ~数千 | ~数千 | ~数万 |
-| **内存占用** | ~1MB/线程 | ~1MB/线程 | ~几KB/任务 |
-| **可扩展性** | 受限 | 受限 | 优秀 |
-| **取消支持** | 不支持 | 仅启动前 | I/O 操作期间可取消 |
+### 参数化批量事务
 
-### 使用建议
+`ExecuteTransaction` 使用独立连接和事务按顺序执行多条语句；全部成功才提交，任一失败则回滚：
 
 ```csharp
-// ✅ 推荐：I/O 操作使用异步方法
-var users = await database.FindTableBySqlAsync("SELECT * FROM Users");
-var count = await database.FindCountBySqlAsync("SELECT COUNT(*) FROM Orders");
+var statements = new[]
+{
+    new SqlStatement(
+        "UPDATE dbo.Accounts SET Balance = Balance - @amount WHERE Id = @id",
+        new SqlParameter("@amount", amount),
+        new SqlParameter("@id", sourceId)),
+    new SqlStatement(
+        "UPDATE dbo.Accounts SET Balance = Balance + @amount WHERE Id = @id",
+        new SqlParameter("@amount", amount),
+        new SqlParameter("@id", targetId)),
+};
 
-// ✅ 推荐：库代码中使用 ConfigureAwait(false)（内部已实现）
-var result = await database.QueryAsync(sql).ConfigureAwait(false);
-
-// ✅ 推荐：支持取消令牌
-var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-var data = await database.QueryTableAsync(sql, null, cts.Token);
-
-// ❌ 避免：混用同步和异步（选其一）
-var badResult = database.FindTableBySqlAsync(sql).Result; // 可能死锁！
+int[] affectedRows = await database.ExecuteTransactionAsync(statements, cancellationToken);
 ```
 
-### 高并发场景
+`ExecuteTransactionAsync` 仅适用于 .NET 8 及更高版本；.NET Framework 4.7.2 请使用 `ExecuteTransaction`。
 
-对于需要处理数千个并发请求的应用程序：
+环境事务生效期间不要调用 `ExecuteTransaction`，否则会抛出 `InvalidOperationException`。
+
+## 超长 IN 查询
+
+`QueryInBatches` 会把取值列表拆分为多批参数化查询，并合并返回结果：
 
 ```csharp
-// ✅ 可扩展至数万个并发操作
-var tasks = Enumerable.Range(1, 10000)
-    .Select(id => database.FindTableBySqlAsync($"SELECT * FROM Orders WHERE Id = {id}"))
-    .ToList();
-
-var results = await Task.WhenAll(tasks); // 最小化线程使用
+DataTable orders = database.QueryInBatches(
+    "SELECT * FROM dbo.Orders WHERE OrderId IN ({0})",
+    orderIds,
+    batchSize: 500);
 ```
 
-## 最佳实践
+它仅适合可以直接合并的行查询，不支持依赖全局结果集的排序、分页、聚合或去重语义。
 
-- **使用参数化查询**防止 SQL 注入
-- **使用分批查询**处理极大 IN 列表，避免手工拼接
-- **使用 `using` / 异步释放模式**管理资源
-- **I/O 密集任务使用异步方法** - 所有异步方法均使用真正的异步 I/O
-- **始终传递 CancellationToken** 到异步方法以支持正确的取消操作
-- **库代码中使用 ConfigureAwait(false)**（内部已实现）
-- **依据场景选择合适的具体数据库实现**以获得最佳性能
+## 数据库特有功能
+
+- [SQL Server](../Linger.DataAccess.SqlServer/README.zh-CN.md)：`IBulkInsert` 批量写入、`GetMaxId`。
+- [SQLite](../Linger.DataAccess.Sqlite/README.zh-CN.md)：文件数据库创建、表信息、数据库大小和备份。
+- [Oracle](../Linger.DataAccess.Oracle/README.zh-CN.md)：Oracle Provider、命名参数绑定和 `:` 参数前缀。
+
+## 目标框架
+
+- .NET 10
+- .NET 9
+- .NET 8
+- .NET Framework 4.7.2
+
+从旧版本升级时，请参阅 [2.0 迁移指南](MIGRATION.zh-CN.md)。

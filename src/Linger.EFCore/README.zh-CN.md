@@ -1,5 +1,7 @@
 # Linger.EFCore
 
+> 破坏性变更与 2.0 迁移说明见 [Linger 迁移指南](../Linger/MIGRATION.zh-CN.md)。
+
 一个为 .NET 9.0 和 .NET 8.0 提供增强查询过滤功能和属性转换扩展的 C# Entity Framework Core 辅助库。
 
 ## 介绍
@@ -121,22 +123,24 @@ public async Task<ActionResult<PagedResult<ProductDto>>> GetProducts([FromQuery]
 ```csharp
 public interface ISoftDelete
 {
-    bool IsDeleted { get; set; }
+    bool? IsDeleted { get; set; }
 }
 
 public class Customer : ISoftDelete
 {
     public int Id { get; set; }
     public string Name { get; set; }
-    public bool IsDeleted { get; set; }
+    public bool? IsDeleted { get; set; }
 }
 
 protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     // 为所有实现 ISoftDelete 的实体应用全局过滤器
-    modelBuilder.ApplyGlobalFilters<ISoftDelete>(e => !e.IsDeleted);
+    modelBuilder.ApplyGlobalFilters<ISoftDelete>(e => e.IsDeleted != true);
 }
 ```
+
+映射继承层次中的条件统一挂在根实体上；仅派生类型满足条件时，不影响其他分支。按名称过滤支持类型完全匹配的映射属性，包括影子属性；请先配置属性，再调用 `ApplyGlobalFilters`。
 
 ### 基于属性的过滤
 
@@ -153,7 +157,7 @@ public class ApplicationDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         // 自动按租户过滤实体
-        modelBuilder.ApplyGlobalFilters("TenantId", _currentTenantId);
+        modelBuilder.ApplyGlobalFilters("TenantId", () => _currentTenantId);
     }
 }
 ```
@@ -189,7 +193,7 @@ public interface IMultiTenant
 protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     // 应用软删除过滤器
-    modelBuilder.ApplyGlobalFilters<ISoftDelete>(e => !e.IsDeleted);
+    modelBuilder.ApplyGlobalFilters<ISoftDelete>(e => e.IsDeleted != true);
     
     // 应用多租户过滤器
     var tenantId = _tenantService.GetCurrentTenantId();

@@ -1,7 +1,7 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using FluentFTP;
+using FluentFTP.Exceptions;
 using Linger.Extensions.Core;
 using Linger.FileSystem.Exceptions;
 using Linger.FileSystem.Remote;
@@ -15,12 +15,14 @@ namespace Linger.FileSystem.Ftp;
 /// </summary>
 /// <remarks>
 /// <para>此实现基于 FluentFTP 库，提供完整的 FTP 文件操作支持。</para>
-/// <para>支持的功能包括：文件上传/下载、目录操作、批量操作等。</para>
+/// <para>支持的功能包括：文件上传/下载和目录操作等。</para>
 /// </remarks>
-public class FtpFileSystem : RemoteFileSystemBase
+public class FtpFileSystem : RemoteFileSystemBase, IAsyncRemoteFileSystem
 {
+    private const string Protocol = "FTP";
     private const char FtpPathSeparator = '/';
-    private const string FtpRootPath = "/";
+    private static readonly System.Resources.ResourceManager Resources = new(typeof(FtpFileSystem));
+    private readonly FtpFileSystemOptions _options;
 
     /// <summary>
     /// FTP客户端
@@ -30,14 +32,15 @@ public class FtpFileSystem : RemoteFileSystemBase
     /// <summary>
     /// 初始化 <see cref="FtpFileSystem"/> 的新实例。
     /// </summary>
-    /// <param name="setting">远程服务器连接设置。</param>
+    /// <param name="options">FTP 服务器连接选项。</param>
     /// <param name="retryOptions">重试选项（可选）。</param>
     /// <param name="logger">日志记录器（可选）。</param>
-    public FtpFileSystem(RemoteSystemSetting setting, RetryOptions? retryOptions = null, ILogger<FtpFileSystem>? logger = null)
-        : base(setting, retryOptions, logger)
+    public FtpFileSystem(FtpFileSystemOptions options, RetryOptions? retryOptions = null, ILogger<FtpFileSystem>? logger = null)
+        : base(options, Protocol, retryOptions, logger)
     {
+        _options = options;
         Client = CreateClient();
-        Logger.LogDebug("FtpFileSystem created for {Host}:{Port}", setting.Host, setting.Port);
+        Logger.LogDebug("FtpFileSystem created for {Host}:{Port}", options.Host, options.Port);
     }
 
     private AsyncFtpClient CreateClient()
@@ -49,21 +52,21 @@ public class FtpFileSystem : RemoteFileSystemBase
             TimeConversion = FtpDate.LocalTime,
             ServerTimeZone = TimeZoneInfo.Utc,
             ClientTimeZone = TimeZoneInfo.Local,
-            ConnectTimeout = Setting.ConnectionTimeout,
-            DataConnectionConnectTimeout = Setting.ConnectionTimeout,
-            DataConnectionReadTimeout = Setting.OperationTimeout,
-            ReadTimeout = Setting.OperationTimeout,
+            ConnectTimeout = Options.ConnectionTimeout,
+            DataConnectionConnectTimeout = Options.ConnectionTimeout,
+            DataConnectionReadTimeout = Options.OperationTimeout,
+            ReadTimeout = Options.OperationTimeout,
             StaleDataCheck = true
         };
 
         // 创建AsyncFtpClient
         var client = new AsyncFtpClient(
-            Setting.Host,
-            new NetworkCredential(Setting.UserName, Setting.Password),
-            Setting.Port)
+            Options.Host,
+            new NetworkCredential(Options.UserName, Options.Password),
+            Options.Port)
         {
             Config = config,
-            Encoding = Setting.Encoding ?? Encoding.UTF8
+            Encoding = _options.Encoding ?? Encoding.UTF8
         };
 
         return client;
@@ -71,54 +74,76 @@ public class FtpFileSystem : RemoteFileSystemBase
 
     #region 连接管理
 
-    public override bool IsConnected() => Client.IsConnected;
+    protected override bool IsConnected() => Client.IsConnected;
 
-    public override async Task ConnectAsync()
+    /// <inheritdoc />
+    protected override Task ConnectAsync(CancellationToken cancellationToken) =>
+        ConnectAsync(Client, cancellationToken);
+
+    internal async Task ConnectAsync(IAsyncFtpClient client, CancellationToken cancellationToken)
     {
-        if (!Client.IsConnected)
+        try
         {
-            Logger.LogInformation("Connecting to FTP server: {Host}:{Port}", Setting.Host, Setting.Port);
-            await Client.AutoConnect().ConfigureAwait(false);
-            Logger.LogInformation("Connected to FTP server: {Host}:{Port}", Setting.Host, Setting.Port);
+            if (!client.IsConnected)
+            {
+                Logger.LogInformation("Connecting to FTP server: {Host}:{Port}", Options.Host, Options.Port);
+                // FluentFTP 在没有可用连接配置时可能返回 null，而不是抛出异常。
+                var profile = await client.AutoConnect(cancellationToken).ConfigureAwait(false);
+                if (profile is null)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new FtpException(Resources.GetString("AutoConnectFailed"));
+                }
+
+                Logger.LogInformation("Connected to FTP server: {Host}:{Port}", Options.Host, Options.Port);
+            }
+        }
+        catch (Exception ex)
+        {
+            HandleException("Connect", ex);
         }
     }
 
-    public override async Task DisconnectAsync()
+    protected virtual async Task DisconnectAsync()
     {
         if (Client.IsConnected)
         {
-            Logger.LogDebug("Disconnecting from FTP server: {Host}:{Port}", Setting.Host, Setting.Port);
+            Logger.LogDebug("Disconnecting from FTP server: {Host}:{Port}", Options.Host, Options.Port);
             await Client.Disconnect().ConfigureAwait(false);
         }
     }
 
-    public override void Dispose()
+    /// <summary>
+    /// 异步断开 FTP 连接并释放客户端及连接管理资源。
+    /// </summary>
+    /// <remarks>
+    /// 调用前必须确保当前实例发起的所有操作以及实例返回的流和文本读写器均已完成并释放。
+    /// 此方法不得与实例操作并发调用。
+    /// </remarks>
+    public async ValueTask DisposeAsync()
     {
-        if (Disposed)
+        if (!TryBeginDispose())
+        {
             return;
+        }
 
-        if (!Client.IsDisposed)
-            Client.Dispose();
-
-        Disposed = true;
-        GC.SuppressFinalize(this);
+        try
+        {
+            await DisconnectAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            DisposeCoreAndDependencies();
+        }
     }
 
-    /// <summary>
-    /// 异步释放 FTP 客户端资源
-    /// </summary>
-    public override async ValueTask DisposeAsync()
+    /// <inheritdoc />
+    protected override void DisposeCore()
     {
-        if (Disposed)
-            return;
-
-        await DisconnectAsync().ConfigureAwait(false);
-
         if (!Client.IsDisposed)
+        {
             Client.Dispose();
-
-        Disposed = true;
-        GC.SuppressFinalize(this);
+        }
     }
 
     #endregion
@@ -127,7 +152,7 @@ public class FtpFileSystem : RemoteFileSystemBase
 
     public override async Task<bool> FileExistsAsync(string filePath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             return await Client.FileExists(filePath, cancellationToken).ConfigureAwait(false);
@@ -141,7 +166,7 @@ public class FtpFileSystem : RemoteFileSystemBase
 
     public override async Task<bool> DirectoryExistsAsync(string directoryPath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             return await Client.DirectoryExists(directoryPath, cancellationToken).ConfigureAwait(false);
@@ -155,7 +180,7 @@ public class FtpFileSystem : RemoteFileSystemBase
 
     public override async Task CreateDirectoryIfNotExistsAsync(string directoryPath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!await DirectoryExistsAsync(directoryPath, cancellationToken).ConfigureAwait(false))
@@ -169,11 +194,14 @@ public class FtpFileSystem : RemoteFileSystemBase
 
     public override async Task DeleteFileIfExistsAsync(string filePath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (await FileExistsAsync(filePath, cancellationToken).ConfigureAwait(false))
-                await Client.DeleteFile(filePath, cancellationToken).ConfigureAwait(false);
+            {
+                // 回执丢失时路径可能已被其他写入者复用，不能重发删除命令。
+                await DeleteRemoteFileAsync(filePath, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -207,7 +235,7 @@ public class FtpFileSystem : RemoteFileSystemBase
 
         Logger.LogDebug("FTP Upload starting: {Destination}, Overwrite: {Overwrite}", destinationFilePath, overwrite);
 
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             // 提取目录路径并确保目录存在
@@ -224,170 +252,27 @@ public class FtpFileSystem : RemoteFileSystemBase
             // 检查文件是否已存在（overwrite=false 时明确报错）
             if (!overwrite && await FileExistsAsync(destinationFilePath, cancellationToken).ConfigureAwait(false))
             {
-                return FileOperationResult.CreateFailure($"远程文件已存在: {destinationFilePath}");
+                return FileOperationResult.CreateFailure($"The remote file already exists: {destinationFilePath}");
             }
 
-            // 执行上传
-            var result = await RetryHelper.ExecuteAsync(
-                async operationCancellationToken =>
-                {
-                    if (inputStream.CanSeek)
-                    {
-                        inputStream.Position = 0;
-                    }
-
-                    var status = await Client.UploadStream(
-                        inputStream,
-                        destinationFilePath,
-                        overwrite ? FtpRemoteExists.Overwrite : FtpRemoteExists.Skip,
-                        createRemoteDir: true,
-                        token: operationCancellationToken).ConfigureAwait(false);
-
-                    return status == FtpStatus.Success;
-                },
-                "Upload file", cancellationToken: cancellationToken).ConfigureAwait(false);
-
+            var result = await UploadStreamAtomicallyAsync(
+                Client, inputStream, destinationFilePath, overwrite, cancellationToken).ConfigureAwait(false);
             if (!result)
             {
-                Logger.LogWarning("FTP Upload failed: {Destination}", destinationFilePath);
-                return FileOperationResult.CreateFailure($"上传文件失败: {destinationFilePath}");
+                return FileOperationResult.CreateFailure($"Failed to upload the file: {destinationFilePath}");
             }
 
-            var fileSize = await TryGetFileSizeAsync(destinationFilePath, cancellationToken).ConfigureAwait(false);
-            Logger.LogInformation("FTP Upload completed: {Destination}, Size: {Size} bytes", destinationFilePath, fileSize);
+            Logger.LogInformation("FTP Upload completed: {Destination}", destinationFilePath);
 
-            return FileOperationResult.CreateSuccess(destinationFilePath, null, fileSize);
+            return FileOperationResult.CreateSuccess(destinationFilePath);
+        }
+        catch (DuplicateFileException ex)
+        {
+            return FileOperationResult.CreateFailure($"The remote file already exists: {destinationFilePath}", ex);
         }
         catch (Exception ex)
         {
             HandleException("Upload file", ex, $"Destination: {destinationFilePath}");
-            return default; // 不会执行，HandleException 始终抛出异常
-        }
-    }
-
-    /// <summary>
-    /// 将本地文件上传到 FTP 服务器并返回操作结果。
-    /// </summary>
-    /// <param name="localFilePath">要上传的本地文件完整路径。</param>
-    /// <param name="destinationFilePath">FTP 目标文件路径，包含文件名</param>
-    /// <param name="overwrite">当目标文件已存在时是否覆盖。</param>
-    /// <param name="cancellationToken">用于取消上传操作的标记。</param>
-    /// <returns>返回包含上传结果的 <see cref="FileOperationResult"/>。</returns>
-    /// <example>
-    /// <code>
-    /// var result = await ftpFileSystem.UploadFileAsync("C:/backup/data.json", "/remote/backup/data.json", overwrite: false);
-    /// if (!result.Success) { logger.LogWarning(result.ErrorMessage); }
-    /// </code>
-    /// </example>
-    public override async Task<FileOperationResult> UploadFileAsync(string localFilePath, string destinationFilePath, bool overwrite = false, CancellationToken cancellationToken = default)
-    {
-        if (!File.Exists(localFilePath))
-        {
-            return FileOperationResult.CreateFailure($"本地文件不存在: {localFilePath}");
-        }
-
-        ArgumentException.ThrowIfNullOrEmpty(destinationFilePath);
-
-        await EnsureConnectedAsync().ConfigureAwait(false);
-        try
-        {
-            var result = await RetryHelper.ExecuteAsync(
-                async operationCancellationToken =>
-                {
-                    var status = await Client.UploadFile(
-                        localFilePath,
-                        destinationFilePath,
-                        overwrite ? FtpRemoteExists.Overwrite : FtpRemoteExists.Skip,
-                        createRemoteDir: true,
-                        token: operationCancellationToken).ConfigureAwait(false);
-
-                    return status == FtpStatus.Success;
-                },
-                "Upload file",
-                cancellationToken: cancellationToken).ConfigureAwait(false);
-
-            if (!result)
-            {
-                return FileOperationResult.CreateFailure($"上传文件失败: {destinationFilePath}");
-            }
-
-            var fileInfo = new FileInfo(localFilePath);
-            return FileOperationResult.CreateSuccess(destinationFilePath, null, fileInfo.Length);
-        }
-        catch (Exception ex)
-        {
-            HandleException(
-                "Upload file",
-                ex,
-                $"Local: {localFilePath}, FileName: {destinationFilePath}");
-            return default; // 不会执行，HandleException 始终抛出异常
-        }
-    }
-
-    /// <summary>
-    /// 将本地文件上传到 FTP 服务器指定目录并使用自定义文件名保存。
-    /// </summary>
-    /// <param name="localFilePath">要上传的本地文件完整路径。</param>
-    /// <param name="destinationDirectory">FTP 目标目录, 可为空或相对路径。</param>
-    /// <param name="destinationFileName">保存到 FTP 的文件名。</param>
-    /// <param name="overwrite">当目标文件已存在时是否覆盖。</param>
-    /// <param name="cancellationToken">用于取消上传操作的标记。</param>
-    /// <returns>返回包含上传结果的 <see cref="FileOperationResult"/>。</returns>
-    /// <example>
-    /// <code>
-    /// var result = await ftpFileSystem.UploadFileAsync("./logs/app.log", "/archive", "app-20251028.log", overwrite: true);
-    /// if (result.Success) { Console.WriteLine($"Uploaded to {result.RemotePath}"); }
-    /// </code>
-    /// </example>
-    public async Task<FileOperationResult> UploadFileAsync(
-        string localFilePath,
-        string destinationDirectory,
-        string destinationFileName,
-        bool overwrite = false,
-        CancellationToken cancellationToken = default)
-    {
-        if (!File.Exists(localFilePath))
-        {
-            return FileOperationResult.CreateFailure($"本地文件不存在: {localFilePath}");
-        }
-
-        ArgumentException.ThrowIfNullOrEmpty(destinationFileName);
-
-        await EnsureConnectedAsync().ConfigureAwait(false);
-        try
-        {
-            var sanitizedFileName = Path.GetFileName(destinationFileName);
-            var remotePath = BuildRemoteFilePath(destinationDirectory, sanitizedFileName);
-
-            var result = await RetryHelper.ExecuteAsync(
-                async operationCancellationToken =>
-                {
-                    var status = await Client.UploadFile(
-                        localFilePath,
-                        remotePath,
-                        overwrite ? FtpRemoteExists.Overwrite : FtpRemoteExists.Skip,
-                        createRemoteDir: true,
-                        token: operationCancellationToken).ConfigureAwait(false);
-
-                    return status == FtpStatus.Success;
-                },
-                "Upload file",
-                cancellationToken: cancellationToken).ConfigureAwait(false);
-
-            if (!result)
-            {
-                return FileOperationResult.CreateFailure($"上传文件失败: {remotePath}");
-            }
-
-            var fileInfo = new FileInfo(localFilePath);
-            return FileOperationResult.CreateSuccess(remotePath, null, fileInfo.Length);
-        }
-        catch (Exception ex)
-        {
-            HandleException(
-                "Upload file",
-                ex,
-                $"Local: {localFilePath}, Directory: {destinationDirectory}, FileName: {destinationFileName}");
             return default; // 不会执行，HandleException 始终抛出异常
         }
     }
@@ -397,33 +282,33 @@ public class FtpFileSystem : RemoteFileSystemBase
         ArgumentException.ThrowIfNullOrWhiteSpace(remoteFilePath);
         ArgumentNullException.ThrowIfNull(outputStream);
 
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!await FileExistsAsync(remoteFilePath, cancellationToken).ConfigureAwait(false))
             {
-                return FileOperationResult.CreateFailure($"文件不存在: {remoteFilePath}");
+                return FileOperationResult.CreateFailure($"The file does not exist: {remoteFilePath}");
             }
 
-            // 使用AsyncFtpClient执行下载
-            var result = await RetryHelper.ExecuteAsync(
+            var result = await ExecuteStreamOperationAsync(
+                outputStream,
                 async operationCancellationToken =>
                 {
-                    var status = await Client.DownloadStream(
+                    return await Client.DownloadStream(
                         outputStream,
                         remoteFilePath,
                         token: operationCancellationToken).ConfigureAwait(false);
-
-                    return status;
                 },
-                "Download to stream", cancellationToken: cancellationToken).ConfigureAwait(false);
+                "Download to stream",
+                restoreLength: true,
+                shouldRetry: IsRetryableException,
+                shouldRetryResult: success => !success,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
             if (!result)
-                return FileOperationResult.CreateFailure($"下载文件到流失败: {remoteFilePath}");
+                return FileOperationResult.CreateFailure($"Failed to download the file to the stream: {remoteFilePath}");
 
-            var fileSize = await TryGetFileSizeAsync(remoteFilePath, cancellationToken).ConfigureAwait(false);
-
-            return FileOperationResult.CreateSuccess(remoteFilePath, null, fileSize);
+            return FileOperationResult.CreateSuccess(remoteFilePath);
         }
         catch (Exception ex)
         {
@@ -446,12 +331,12 @@ public class FtpFileSystem : RemoteFileSystemBase
         ArgumentException.ThrowIfNullOrWhiteSpace(remoteFilePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(localDestinationPath);
 
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!await FileExistsAsync(remoteFilePath, cancellationToken).ConfigureAwait(false))
             {
-                return FileOperationResult.CreateFailure($"文件不存在: {remoteFilePath}");
+                return FileOperationResult.CreateFailure($"The file does not exist: {remoteFilePath}");
             }
 
             // 确保目标目录存在
@@ -464,28 +349,28 @@ public class FtpFileSystem : RemoteFileSystemBase
             // 检查文件是否已存在
             if (File.Exists(localDestinationPath) && !overwrite)
             {
-                return FileOperationResult.CreateFailure($"目标文件已存在: {localDestinationPath}");
+                return FileOperationResult.CreateFailure($"The destination file already exists: {localDestinationPath}");
             }
 
-            // 执行下载
-            var result = await RetryHelper.ExecuteAsync(
-                async operationCancellationToken =>
+            var result = await DownloadFileAtomicallyAsync(
+                localDestinationPath,
+                overwrite,
+                async (temporaryPath, operationCancellationToken) =>
                 {
                     var status = await Client.DownloadFile(
-                        localDestinationPath,
+                        temporaryPath,
                         remoteFilePath,
-                        overwrite ? FtpLocalExists.Overwrite : FtpLocalExists.Skip,
+                        FtpLocalExists.Overwrite,
                         token: operationCancellationToken).ConfigureAwait(false);
 
                     return status == FtpStatus.Success;
                 },
-                "Download file", cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
 
             if (!result)
-                return FileOperationResult.CreateFailure($"下载文件失败: {remoteFilePath}");
+                return FileOperationResult.CreateFailure($"Failed to download the file: {remoteFilePath}");
 
-            var fileInfo = new FileInfo(localDestinationPath);
-            return FileOperationResult.CreateSuccess(remoteFilePath, localDestinationPath, fileInfo.Length);
+            return FileOperationResult.CreateSuccess(remoteFilePath);
         }
         catch (Exception ex)
         {
@@ -496,31 +381,12 @@ public class FtpFileSystem : RemoteFileSystemBase
 
     public override async Task<FileOperationResult> DeleteAsync(string filePath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
-        try
-        {
-            if (!await FileExistsAsync(filePath, cancellationToken).ConfigureAwait(false))
-            {
-                return FileOperationResult.CreateSuccess(filePath); // 文件不存在也视为成功
-            }
-
-            // 执行删除
-            await RetryHelper.ExecuteAsync(
-                async operationCancellationToken =>
-                {
-                    await Client.DeleteFile(filePath, operationCancellationToken).ConfigureAwait(false);
-                    return true;
-                },
-                "Delete file", cancellationToken: cancellationToken).ConfigureAwait(false);
-
-            return FileOperationResult.CreateSuccess(filePath);
-        }
-        catch (Exception ex)
-        {
-            HandleException("Delete file", ex, filePath);
-            return default; // 不会执行，HandleException 始终抛出异常
-        }
+        await DeleteFileIfExistsAsync(filePath, cancellationToken).ConfigureAwait(false);
+        return FileOperationResult.CreateSuccess(filePath);
     }
+
+    internal virtual Task DeleteRemoteFileAsync(string path, CancellationToken cancellationToken) =>
+        Client.DeleteFile(path, cancellationToken);
 
     #endregion
 
@@ -529,9 +395,9 @@ public class FtpFileSystem : RemoteFileSystemBase
     /// <summary>
     /// 获取文件最后修改时间
     /// </summary>
-    public async Task<DateTime> GetLastModifiedTimeAsync(string filePath, CancellationToken cancellationToken = default)
+    public override async Task<DateTime> GetLastModifiedTimeAsync(string filePath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             return await Client.GetModifiedTime(filePath, cancellationToken).ConfigureAwait(false);
@@ -544,376 +410,26 @@ public class FtpFileSystem : RemoteFileSystemBase
     }
 
     /// <summary>
-    /// 列出目录内容
-    /// </summary>
-    public async Task<IEnumerable<string>> ListDirectoryAsync(string? directoryPath = null, FtpObjectType type = FtpObjectType.File, CancellationToken cancellationToken = default)
-    {
-        await EnsureConnectedAsync().ConfigureAwait(false);
-        try
-        {
-            FtpListItem[] items = directoryPath is null ?
-                await Client.GetListing(token: cancellationToken).ConfigureAwait(false) :
-                await Client.GetListing(directoryPath, token: cancellationToken).ConfigureAwait(false);
-
-            return items.Where(f => f.Type == type)
-                       .Select(f => f.Name);
-        }
-        catch (Exception ex)
-        {
-            HandleException("List directory", ex, directoryPath);
-            return []; // 不会执行，HandleException 始终抛出异常
-        }
-    }
-
-    /// <summary>
     /// 设置工作目录
     /// </summary>
-    public async Task SetWorkingDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
+    public override async Task SetWorkingDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
+
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!string.IsNullOrWhiteSpace(directoryPath) && await DirectoryExistsAsync(directoryPath, cancellationToken).ConfigureAwait(false))
-                await Client.SetWorkingDirectory(directoryPath, cancellationToken).ConfigureAwait(false);
+            if (!await DirectoryExistsAsync(directoryPath, cancellationToken).ConfigureAwait(false))
+            {
+                throw new DirectoryNotFoundException($"Remote directory not found: {directoryPath}");
+            }
+
+            await Client.SetWorkingDirectory(directoryPath, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             HandleException("Set working directory", ex, directoryPath);
         }
-    }
-
-    /// <summary>
-    /// 批量上传文件
-    /// </summary>
-    public override async Task<BatchOperationResult> UploadFilesAsync(
-        IEnumerable<string> localFilePaths,
-        string remoteDirectory,
-        bool overwrite = false,
-        IProgress<BatchProgress>? progress = null,
-        CancellationToken cancellationToken = default)
-    {
-        var filePaths = localFilePaths.ToList();
-        if (filePaths.Count == 0)
-            return BatchOperationResult.Empty;
-
-        Logger.LogDebug("FTP Batch upload starting: {Count} files to {Directory}", filePaths.Count, remoteDirectory);
-
-        var succeeded = new ConcurrentBag<string>();
-        var failed = new ConcurrentBag<BatchOperationFailure>();
-        var total = filePaths.Count;
-        var completed = 0;
-
-        var degree = Setting.MaxDegreeOfParallelism;
-        if (degree <= 1)
-        {
-            await EnsureConnectedAsync().ConfigureAwait(false);
-            foreach (var localPath in filePaths)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (!File.Exists(localPath))
-                {
-                    failed.Add(new BatchOperationFailure(localPath, "本地文件不存在"));
-                    var c1 = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(c1, total, localPath, succeeded.Count, failed.Count));
-                    continue;
-                }
-
-                try
-                {
-                    var fileName = Path.GetFileName(localPath);
-                    var remotePath = $"{remoteDirectory.TrimEnd(FtpPathSeparator)}{FtpPathSeparator}{fileName}";
-
-                    var success = await ExecuteWithBatchRetryAsync(async () =>
-                    {
-                        var status = await Client.UploadFile(
-                            localPath,
-                            remotePath,
-                            overwrite ? FtpRemoteExists.Overwrite : FtpRemoteExists.Skip,
-                            createRemoteDir: true,
-                            token: cancellationToken).ConfigureAwait(false);
-                        return status == FtpStatus.Success;
-                    }, cancellationToken).ConfigureAwait(false);
-
-                    if (success)
-                    {
-                        succeeded.Add(localPath);
-                    }
-                    else
-                    {
-                        failed.Add(new BatchOperationFailure(localPath, "上传失败"));
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    failed.Add(new BatchOperationFailure(localPath, ex.Message, ex));
-                }
-
-                var c2 = Interlocked.Increment(ref completed);
-                progress?.Report(new BatchProgress(c2, total, localPath, succeeded.Count, failed.Count));
-            }
-        }
-        else
-        {
-            await ExecuteInParallelAsync(
-                filePaths,
-                degree,
-                async (client, localPath) =>
-                {
-                    if (!File.Exists(localPath))
-                    {
-                        failed.Add(new BatchOperationFailure(localPath, "本地文件不存在"));
-                        return;
-                    }
-
-                    var fileName = Path.GetFileName(localPath);
-                    var remotePath = $"{remoteDirectory.TrimEnd(FtpPathSeparator)}{FtpPathSeparator}{fileName}";
-
-                    var success = await ExecuteWithBatchRetryAsync(async () =>
-                    {
-                        var status = await client.UploadFile(
-                            localPath,
-                            remotePath,
-                            overwrite ? FtpRemoteExists.Overwrite : FtpRemoteExists.Skip,
-                            createRemoteDir: true,
-                            token: cancellationToken).ConfigureAwait(false);
-                        return status == FtpStatus.Success;
-                    }, cancellationToken).ConfigureAwait(false);
-
-                    if (success)
-                    {
-                        succeeded.Add(localPath);
-                    }
-                    else
-                    {
-                        failed.Add(new BatchOperationFailure(localPath, "上传失败"));
-                    }
-                },
-                (localPath, ex) => failed.Add(new BatchOperationFailure(localPath, ex.Message, ex)),
-                localPath =>
-                {
-                    var currentCompleted = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(currentCompleted, total, localPath, succeeded.Count, failed.Count));
-                },
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        // 最终进度报告
-        progress?.Report(new BatchProgress(total, total, string.Empty, succeeded.Count, failed.Count));
-
-        var succeededList = succeeded.ToList();
-        var failedList = failed.ToList();
-
-        Logger.LogInformation("FTP Batch upload completed: {Succeeded} succeeded, {Failed} failed", succeededList.Count, failedList.Count);
-
-        return new BatchOperationResult
-        {
-            SucceededFiles = succeededList,
-            FailedFiles = failedList
-        };
-    }
-
-    /// <summary>
-    /// 批量下载文件
-    /// </summary>
-    public override async Task<BatchOperationResult> DownloadFilesAsync(
-        IEnumerable<string> remoteFilePaths,
-        string localDirectory,
-        bool overwrite = false,
-        IProgress<BatchProgress>? progress = null,
-        CancellationToken cancellationToken = default)
-    {
-        var filePaths = remoteFilePaths.ToList();
-        if (filePaths.Count == 0)
-            return BatchOperationResult.Empty;
-
-        Logger.LogDebug("FTP Batch download starting: {Count} files to {Directory}", filePaths.Count, localDirectory);
-
-        if (!Directory.Exists(localDirectory))
-            Directory.CreateDirectory(localDirectory);
-
-        var succeeded = new ConcurrentBag<string>();
-        var failed = new ConcurrentBag<BatchOperationFailure>();
-        var total = filePaths.Count;
-        var completed = 0;
-
-        var degree = Setting.MaxDegreeOfParallelism;
-        if (degree <= 1)
-        {
-            await EnsureConnectedAsync().ConfigureAwait(false);
-            foreach (var remotePath in filePaths)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                try
-                {
-                    var fileName = Path.GetFileName(remotePath);
-                    var localPath = Path.Combine(localDirectory, fileName);
-
-                    var success = await ExecuteWithBatchRetryAsync(async () =>
-                    {
-                        var status = await Client.DownloadFile(
-                            localPath,
-                            remotePath,
-                            overwrite ? FtpLocalExists.Overwrite : FtpLocalExists.Skip,
-                            token: cancellationToken).ConfigureAwait(false);
-                        return status == FtpStatus.Success;
-                    }, cancellationToken).ConfigureAwait(false);
-
-                    if (success)
-                    {
-                        succeeded.Add(remotePath);
-                    }
-                    else
-                    {
-                        failed.Add(new BatchOperationFailure(remotePath, "下载失败"));
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    failed.Add(new BatchOperationFailure(remotePath, ex.Message, ex));
-                }
-
-                var c = Interlocked.Increment(ref completed);
-                progress?.Report(new BatchProgress(c, total, remotePath, succeeded.Count, failed.Count));
-            }
-        }
-        else
-        {
-            await ExecuteInParallelAsync(
-                filePaths,
-                degree,
-                async (client, remotePath) =>
-                {
-                    var fileName = Path.GetFileName(remotePath);
-                    var localPath = Path.Combine(localDirectory, fileName);
-
-                    var success = await ExecuteWithBatchRetryAsync(async () =>
-                    {
-                        var status = await client.DownloadFile(
-                            localPath,
-                            remotePath,
-                            overwrite ? FtpLocalExists.Overwrite : FtpLocalExists.Skip,
-                            token: cancellationToken).ConfigureAwait(false);
-                        return status == FtpStatus.Success;
-                    }, cancellationToken).ConfigureAwait(false);
-
-                    if (success)
-                    {
-                        succeeded.Add(remotePath);
-                    }
-                    else
-                    {
-                        failed.Add(new BatchOperationFailure(remotePath, "下载失败"));
-                    }
-                },
-                (remotePath, ex) => failed.Add(new BatchOperationFailure(remotePath, ex.Message, ex)),
-                remotePath =>
-                {
-                    var currentCompleted = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(currentCompleted, total, remotePath, succeeded.Count, failed.Count));
-                },
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        progress?.Report(new BatchProgress(total, total, string.Empty, succeeded.Count, failed.Count));
-
-        var succeededList = succeeded.ToList();
-        var failedList = failed.ToList();
-
-        Logger.LogInformation("FTP Batch download completed: {Succeeded} succeeded, {Failed} failed", succeededList.Count, failedList.Count);
-
-        return new BatchOperationResult
-        {
-            SucceededFiles = succeededList,
-            FailedFiles = failedList
-        };
-    }
-
-    /// <summary>
-    /// 批量删除文件
-    /// </summary>
-    public override async Task<BatchOperationResult> DeleteFilesAsync(
-        IEnumerable<string> filePaths,
-        IProgress<BatchProgress>? progress = null,
-        CancellationToken cancellationToken = default)
-    {
-        var paths = filePaths.ToList();
-        if (paths.Count == 0)
-            return BatchOperationResult.Empty;
-
-        Logger.LogDebug("FTP Batch delete starting: {Count} files", paths.Count);
-
-        var succeeded = new ConcurrentBag<string>();
-        var failed = new ConcurrentBag<BatchOperationFailure>();
-        var total = paths.Count;
-        var completed = 0;
-
-        var degree = Setting.MaxDegreeOfParallelism;
-        if (degree <= 1)
-        {
-            await EnsureConnectedAsync().ConfigureAwait(false);
-            foreach (var filePath in paths)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                try
-                {
-                    await ExecuteWithBatchRetryAsync(async () =>
-                    {
-                        if (await Client.FileExists(filePath, cancellationToken).ConfigureAwait(false))
-                        {
-                            await Client.DeleteFile(filePath, cancellationToken).ConfigureAwait(false);
-                        }
-                    }, cancellationToken).ConfigureAwait(false);
-                    succeeded.Add(filePath);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    failed.Add(new BatchOperationFailure(filePath, ex.Message, ex));
-                }
-
-                var c = Interlocked.Increment(ref completed);
-                progress?.Report(new BatchProgress(c, total, filePath, succeeded.Count, failed.Count));
-            }
-        }
-        else
-        {
-            await ExecuteInParallelAsync(
-                paths,
-                degree,
-                async (client, filePath) =>
-                {
-                    await ExecuteWithBatchRetryAsync(async () =>
-                    {
-                        if (await client.FileExists(filePath, cancellationToken).ConfigureAwait(false))
-                        {
-                            await client.DeleteFile(filePath, cancellationToken).ConfigureAwait(false);
-                        }
-                    }, cancellationToken).ConfigureAwait(false);
-                    succeeded.Add(filePath);
-                },
-                (filePath, ex) => failed.Add(new BatchOperationFailure(filePath, ex.Message, ex)),
-                filePath =>
-                {
-                    var currentCompleted = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(currentCompleted, total, filePath, succeeded.Count, failed.Count));
-                },
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        progress?.Report(new BatchProgress(total, total, string.Empty, succeeded.Count, failed.Count));
-
-        var succeededList = succeeded.ToList();
-        var failedList = failed.ToList();
-
-        Logger.LogInformation("FTP Batch delete completed: {Succeeded} succeeded, {Failed} failed", succeededList.Count, failedList.Count);
-
-        return new BatchOperationResult
-        {
-            SucceededFiles = succeededList,
-            FailedFiles = failedList
-        };
     }
 
     /// <summary>
@@ -923,7 +439,7 @@ public class FtpFileSystem : RemoteFileSystemBase
         string directoryPath,
         CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var items = await Client.GetListing(directoryPath, token: cancellationToken).ConfigureAwait(false);
@@ -946,7 +462,7 @@ public class FtpFileSystem : RemoteFileSystemBase
         string directoryPath,
         CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var items = await Client.GetListing(directoryPath, token: cancellationToken).ConfigureAwait(false);
@@ -965,123 +481,87 @@ public class FtpFileSystem : RemoteFileSystemBase
 
     #region 辅助方法
 
-    private async Task ExecuteInParallelAsync(
-        IReadOnlyCollection<string> filePaths,
-        int degree,
-        Func<AsyncFtpClient, string, Task> operation,
-        Action<string, Exception> onError,
-        Action<string> onCompleted,
+    private async Task<long> GetRequiredFileSizeAsync(string filePath, CancellationToken cancellationToken)
+    {
+        var fileSize = await Client.GetFileSize(
+            filePath,
+            defaultValue: -1,
+            token: cancellationToken).ConfigureAwait(false);
+        if (fileSize < 0)
+        {
+            throw new IOException($"Unable to get FTP file size: {filePath}");
+        }
+
+        return fileSize;
+    }
+
+    internal async Task<bool> UploadStreamAtomicallyAsync(
+        IAsyncFtpClient client,
+        Stream inputStream,
+        string destinationFilePath,
+        bool overwrite,
         CancellationToken cancellationToken)
     {
-        var queue = new ConcurrentQueue<string>(filePaths);
-        var workerCount = Math.Min(degree, filePaths.Count);
-        var workers = Enumerable.Range(0, workerCount).Select(async _ =>
-        {
-            var client = CreateClient();
-            try
-            {
-                while (true)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!queue.TryDequeue(out var filePath))
-                    {
-                        break;
-                    }
+        var temporaryPath = GetRemoteTemporaryFilePath(
+            destinationFilePath,
+            FtpPathSeparator,
+            "upload");
 
-                    var shouldReportCompletion = true;
-                    try
-                    {
-                        if (!client.IsConnected)
-                        {
-                            await client.AutoConnect(cancellationToken).ConfigureAwait(false);
-                        }
-
-                        await operation(client, filePath).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        shouldReportCompletion = false;
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        onError(filePath, ex);
-                    }
-                    finally
-                    {
-                        if (shouldReportCompletion)
-                        {
-                            onCompleted(filePath);
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                if (client.IsConnected)
-                {
-                    try
-                    {
-                        await client.Disconnect().ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        // Cleanup must not hide the operation result.
-                    }
-                }
-
-                client.Dispose();
-            }
-        });
-
-        await Task.WhenAll(workers).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 安全地获取文件大小,失败时返回 0
-    /// </summary>
-    private async Task<long> TryGetFileSizeAsync(string filePath, CancellationToken cancellationToken = default)
-    {
         try
         {
-            return await Client.GetFileSize(filePath, token: cancellationToken).ConfigureAwait(false);
+            var status = await ExecuteStreamOperationAsync(
+                inputStream,
+                token => client.UploadStream(inputStream, temporaryPath, FtpRemoteExists.Overwrite, createRemoteDir: true, token: token),
+                "Upload file",
+                restoreLength: false,
+                shouldRetry: IsRetryableException,
+                shouldRetryResult: result => result != FtpStatus.Success,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (status != FtpStatus.Success)
+            {
+                return false;
+            }
+
+            // 提交回执丢失时服务器可能已经完成替换；不能重试提交或回写旧文件。
+            if (overwrite)
+            {
+                // 直接重命名，由服务器接受或拒绝替换，避免 MoveFile(Overwrite) 先删除目标。
+                await client.Rename(temporaryPath, destinationFilePath, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+
+            var moved = await client.MoveFile(temporaryPath, destinationFilePath, FtpRemoteExists.Skip, cancellationToken).ConfigureAwait(false);
+            if (!moved && await client.FileExists(destinationFilePath, cancellationToken).ConfigureAwait(false))
+            {
+                throw new DuplicateFileException(destinationFilePath);
+            }
+
+            return moved;
         }
-        catch
+        finally
         {
-            return 0;
+            await TryDeleteTemporaryFileAsync(
+                client,
+                temporaryPath,
+                "FTP upload",
+                (ftpClient, path, token) => ftpClient.FileExists(path, token),
+                (ftpClient, path, token) => ftpClient.DeleteFile(path, token),
+                ex => ex is FtpException,
+                CancellationToken.None).ConfigureAwait(false);
         }
     }
 
-    private static string BuildRemoteFilePath(string destinationDirectory, string fileName)
+    /// <inheritdoc />
+    protected override bool IsRetryableException(Exception exception)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
-
-        // 规范化文件名: 移除路径分隔符
-        var sanitizedFileName = fileName.Replace('\\', FtpPathSeparator).Trim(FtpPathSeparator);
-        if (string.IsNullOrWhiteSpace(sanitizedFileName))
+        if (exception is FtpCommandException commandException)
         {
-            throw new ArgumentException("File name cannot be empty after sanitization.", nameof(fileName));
+            return commandException.CompletionCode.StartsWith("4", StringComparison.Ordinal);
         }
 
-        // 如果目录为空,直接返回文件名
-        if (string.IsNullOrWhiteSpace(destinationDirectory))
-        {
-            return sanitizedFileName;
-        }
-
-        // 规范化目录路径
-        var normalizedDirectory = destinationDirectory.Replace('\\', FtpPathSeparator).Trim();
-
-        // 处理根目录的特殊情况
-        return normalizedDirectory switch
-        {
-            "" => sanitizedFileName,
-            FtpRootPath => $"{FtpRootPath}{sanitizedFileName}",
-            _ => normalizedDirectory.EndsWith(FtpPathSeparator)
-                ? $"{normalizedDirectory}{sanitizedFileName}"
-                : $"{normalizedDirectory}{FtpPathSeparator}{sanitizedFileName}"
-        };
+        return base.IsRetryableException(exception);
     }
+
     #endregion
 
     #region 流工厂与元数据方法
@@ -1089,7 +569,7 @@ public class FtpFileSystem : RemoteFileSystemBase
     /// <inheritdoc />
     public override async Task<Stream> OpenReadAsync(string filePath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!await FileExistsAsync(filePath, cancellationToken).ConfigureAwait(false))
@@ -1113,7 +593,7 @@ public class FtpFileSystem : RemoteFileSystemBase
     /// <inheritdoc />
     public override async Task<Stream> OpenWriteAsync(string filePath, bool overwrite = false, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!overwrite && await FileExistsAsync(filePath, cancellationToken).ConfigureAwait(false))
@@ -1145,37 +625,9 @@ public class FtpFileSystem : RemoteFileSystemBase
     }
 
     /// <inheritdoc />
-    public override async Task<StreamReader> GetReaderAsync(string filePath, Encoding? encoding = null, CancellationToken cancellationToken = default)
-    {
-        var stream = await OpenReadAsync(filePath, cancellationToken).ConfigureAwait(false);
-#if NET6_0_OR_GREATER
-        return new StreamReader(stream, encoding ?? Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: false);
-#else
-        return new StreamReader(stream, encoding ?? Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: false);
-#endif
-    }
-
-    /// <inheritdoc />
-    public override async Task<StreamWriter> GetWriterAsync(string filePath, bool overwrite = false, Encoding? encoding = null, CancellationToken cancellationToken = default)
-    {
-        var stream = await OpenWriteAsync(filePath, overwrite, cancellationToken).ConfigureAwait(false);
-#if NET6_0_OR_GREATER
-        return new StreamWriter(stream, encoding ?? Encoding.UTF8, leaveOpen: false);
-#else
-        return new StreamWriter(stream, encoding ?? Encoding.UTF8, bufferSize: 1024, leaveOpen: false);
-#endif
-    }
-
-    /// <inheritdoc />
-    public override async Task<bool> IsDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
-    {
-        return await DirectoryExistsAsync(directoryPath, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc />
     public override async Task<long?> GetFileSizeAsync(string filePath, CancellationToken cancellationToken = default)
     {
-        await EnsureConnectedAsync().ConfigureAwait(false);
+        await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!await FileExistsAsync(filePath, cancellationToken).ConfigureAwait(false))
@@ -1183,11 +635,20 @@ public class FtpFileSystem : RemoteFileSystemBase
                 return null;
             }
 
-            return await Client.GetFileSize(filePath, token: cancellationToken).ConfigureAwait(false);
+            return await GetRequiredFileSizeAsync(filePath, cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch (OperationCanceledException)
         {
-            return null;
+            throw;
+        }
+        catch (FileSystemException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            HandleException("Get file size", ex, filePath);
+            return null; // 不会执行，HandleException 始终抛出异常
         }
     }
 

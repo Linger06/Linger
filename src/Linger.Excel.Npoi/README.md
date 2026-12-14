@@ -1,8 +1,12 @@
 # Linger.Excel.Npoi
 
+> Breaking changes and 2.0 migration notes are documented in the [Linger migration guide](../Linger/MIGRATION.md).
+
 ## Overview
 
 Linger.Excel.Npoi is an implementation of the Excel manipulation interfaces defined in Linger.Excel.Contracts, based on the powerful [NPOI](https://github.com/nissl-lab/npoi) library. This package provides high-performance Excel file operations without requiring Microsoft Office to be installed.
+
+With `AutoFitColumns` enabled, export continues if a system font lacks a table required to measure text. Affected columns keep their existing width or a minimum of 12 characters, whichever is greater.
 
 ## Features
 
@@ -102,6 +106,10 @@ var calculatedData = excelWithFormulas.ExcelToList<CalculationModel>("formulas.x
 ```
 
 ## NPOI-specific Features
+
+- `NpoiHelper.ConvertToXlsx` copies every `.xls` worksheet in its original order and under its original name, preserves the workbook date system, and replaces the destination only after success. Conversion and `CrossCloneSheet` preserve error cells such as `#DIV/0!` rather than exporting their numeric codes. This is a worksheet converter, not a lossless migration tool for workbook objects such as macros or charts.
+- When a name is taken, `CrossCloneSheet` creates `_Copy`, `_Copy2`, etc., shortening the base name to fit the 31-character limit without overwriting earlier copies.
+- Date-formatted numbers and cached numeric formula results are imported using the workbook's 1900/1904 date system.
 
 ### Support for Legacy Excel Formats
 

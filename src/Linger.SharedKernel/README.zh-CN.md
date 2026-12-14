@@ -1,5 +1,7 @@
 # Linger.SharedKernel
 
+> 破坏性变更与 2.0 迁移说明见 [Linger 迁移指南](../Linger/MIGRATION.zh-CN.md)。
+
 ## 概述
 
 Linger.SharedKernel 提供了使用 Linger 框架构建应用程序的核心领域原语和共享抽象。它作为跨多个项目实现领域驱动设计 (DDD) 模式的基础。
@@ -114,6 +116,8 @@ public class ProductService
 ```
 
 ### 使用条件进行高级过滤
+
+`GetSearchModelExpression` 会将 `SearchParameters` 中的条件取交集，再与 `SearchOrParameters` 的非空 OR 组取交集。若旧调用依赖这些集合被忽略，升级后查询结果会收窄。
 
 ```csharp
 var search = new BaseSearch();

@@ -74,15 +74,11 @@ public class LocalFileSystemOptions
     ///   <item><description><see cref="FileValidationLevel.Full"/>: 完整验证：大小 + MD5 哈希（最安全，有额外 I/O 开销）</description></item>
     /// </list>
     /// </remarks>
-    public FileValidationLevel ValidationLevel { get; set; } = FileValidationLevel.Full;
+    public FileValidationLevel ValidationLevel { get; set; } = FileValidationLevel.SizeOnly;
 
     /// <summary>
-    /// 验证失败时是否自动清理文件
+    /// 验证失败时是否自动清理本次上传的临时文件；若保留，其路径包含在验证异常中，正式目标不会被替换。
     /// </summary>
     public bool CleanupOnValidationFailure { get; set; } = true;
 
-    /// <summary>
-    /// 批量操作的最大并发度（默认 1 表示串行）
-    /// </summary>
-    public int MaxDegreeOfParallelism { get; set; } = 1;
 }

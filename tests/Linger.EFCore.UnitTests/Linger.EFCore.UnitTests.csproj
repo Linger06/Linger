@@ -1,11 +1,15 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <ItemGroup Condition="'$(TargetFramework)' == 'net8.0' OR '$(TargetFramework)' == 'net9.0'">
-        <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="9.0.17" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="9.0.23" />
     </ItemGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-        <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.9" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.15" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+        <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="11.0.0" />
     </ItemGroup>
 
     <ItemGroup>
@@ -14,12 +18,6 @@
 
     <ItemGroup>
         <Using Include="Xunit" />
-    </ItemGroup>
-
-    <ItemGroup>
-      <PackageReference Update="coverlet.collector" Version="10.0.1" />
-      <PackageReference Update="Microsoft.NET.Test.Sdk" Version="18.8.1" />
-      <PackageReference Update="xunit.v3" Version="3.2.2" />
     </ItemGroup>
 
 </Project>

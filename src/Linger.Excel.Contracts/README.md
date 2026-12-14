@@ -2,7 +2,7 @@
 
 A unified, efficient, and extensible Excel operation framework that supports multiple Excel library implementations
 
-> Upgrading from 1.6 to 2.0? See [Preparing for Linger 2.0](https://github.com/Linger06/Linger/blob/v1.6.0/src/Linger/MIGRATION.md).
+> Upgrading from 1.x? See the [2.0 migration guide](https://github.com/Linger06/Linger/blob/v2.0.0/src/Linger/MIGRATION.md).
 
 ## 🚀 Features Overview
 
@@ -10,8 +10,8 @@ A unified, efficient, and extensible Excel operation framework that supports mul
 - **Automatic Type Mapping** - Seamless data conversion between Excel and objects
 - **DataSet Support** - Import/export entire workbook as DataSet, supports multi-sheet operations
 - **Dependency Injection Friendly** - Supports .NET Core/ASP.NET Core dependency injection
-- **High-Performance Design** - Batch processing, parallel processing, and performance monitoring
-- **Async API Support** - Async file I/O plus thread-pool isolation for synchronous provider parsing
+- **High-Performance Design** - Typed row mapping, direct export paths, and optional performance monitoring
+- **Honest Execution Model** - Provider serialization is synchronous; stream imports remain cancellation-aware
 - **Flexible Configuration** - Rich options configuration system
 - **Extensibility** - Easy to customize and extend
 - **Cross-Platform Compatible** - Supports .NET Framework 4.7.2+, .NET Standard 2.0+, .NET 8+, .NET 9+, .NET 10+
@@ -21,7 +21,6 @@ A unified, efficient, and extensible Excel operation framework that supports mul
 | Implementation | Package Name | Features |
 |----------------|--------------|----------|
 | **NPOI** | `Linger.Excel.Npoi` | No Office required, supports .xls and .xlsx |
-| **EPPlus** | `Linger.Excel.EPPlus` | High performance, supports richer Excel features |
 | **ClosedXML** | `Linger.Excel.ClosedXML` | User-friendly API, good performance |
 
 ## 🏗️ Architecture Design
@@ -40,20 +39,20 @@ A unified, efficient, and extensible Excel operation framework that supports mul
          │implements
          ▼
 ┌─────────────────────────────┐
-│AbstractExcelService<T1,T2>  │ ◄──── Abstract base class, implements common logic and backward compatibility methods
+│AbstractExcelService<T1,T2>  │ ◄──── Abstract base class, implements the shared public API
 └────────────┬────────────────┘
              │
              │inherits
              ▼
 ┌─────────────────────────────┐
-│ ExcelBase<TWorkbook,TSheet> │ ◄──── Excel implementation base, more common logic
+│ExcelBase<TWorkbook,TWorksheet>│ ◄── Excel implementation base, contains provider-independent logic
 └────────────┬────────────────┘
              │
              │inherits
              ▼
 ┌─────────────────────────────┐
 │  Concrete Implementation    │ ◄──── Specific Excel library implementation
-│(NpoiExcel, EPPlusExcel, etc)│       
+│ (NpoiExcel, ClosedXmlExcel) │
 └─────────────────────────────┘
 ```
 
@@ -117,45 +116,41 @@ public class ExcelReportService
         return _excelService.CollectionToExcel(users, filePath, "UserList");
     }
     
-    public async Task<string> ExportUsersAsync(List<User> users, string filePath)
-    {
-        // True async file I/O
-        return await _excelService.CollectionToExcelAsync(users, filePath, "UserList");
-    }
 }
 ```
 
 ### 4. AOT-Friendly Imports
 
-Use the import extension overloads when you want to avoid reflection during object materialization:
+Use the import overloads accepting `ExcelRow` when you want to avoid reflection during object materialization:
 
 ```csharp
 using Linger.Excel.Contracts;
-using Linger.Extensions.Data;
 
 var users = excelService.ExcelToList(
     filePath,
     row => new User
     {
-        Id = Convert.ToInt32(row["Id"]),
-        Name = row["Name"]?.ToString() ?? string.Empty
+        Id = row.Get<int>("Id"),
+        Name = row.Get<string>("Name") ?? string.Empty
     });
 
-var imported = await excelService.ExcelToListAsync(
+var imported = excelService.ExcelToList(
     filePath,
-    () => new ImportUser("excel"),
-    new Dictionary<string, Action<ImportUser, object?>>
+    row => new ImportUser("excel")
     {
-        ["Id"] = DataTableExtensions.CreateColumnSetter<ImportUser, int>((user, value) => user.Id = value),
-        ["Name"] = DataTableExtensions.CreateColumnSetter<ImportUser, string?>((user, value) => user.Name = value)
+        Id = row.Get<int>("Id"),
+        Name = row.Get<string>("Name")
     });
 ```
 
-These overloads first import Excel into a `DataTable`, then reuse the existing AOT-friendly `DataTable` mapping APIs.
+These overloads read and map worksheet rows directly without creating an intermediate `DataTable`. Column-name lookup is case-insensitive, and empty cells are returned as `null`.
 
 ### Import result and exception semantics
 
-- File-based sync and async imports return `null` when the path is blank or the file does not exist.
+- Automatic object mapping leaves empty cells at the property initializer and ignores unmatched columns. A nonempty matched value that cannot be converted throws `InvalidCastException` with the worksheet, cell address, and target property. Use an explicit `ExcelRow` mapper for custom recovery.
+- `DataTable` and `DataSet` exports skip `Deleted` rows without leaving gaps. Other rows retain their source order; callbacks receive the original data and row states are not changed by the exporter.
+- Integral `double` cells outside the `Int64` range remain `double` on read. Migration: exported integers that would round as `double` (e.g. `9007199254740993`) are now decimal **text**, not numeric cells. Consumers that require a number must handle these cells explicitly. Numeric cells are retained when the provider can serialize them exactly (e.g. `9007199254741000`). ClosedXML also uses text if its 15-significant-digit writer would round an otherwise exact `double` (e.g. `9007199254740994`); NPOI keeps that value numeric. As before, exporting `UInt64` above `Int64.MaxValue` throws `OverflowException`.
+- File-based imports return `null` when the path is blank or the file does not exist.
 - Once a file exists, access, I/O, workbook-format, and provider parsing failures are not converted to `null`; they propagate to the caller.
 - The bundled providers accept readable, non-seekable input streams by buffering them internally. The caller must keep the input stream open until the import completes.
 
@@ -169,7 +164,7 @@ using var response = await httpClient.GetAsync(
 response.EnsureSuccessStatusCode();
 
 using Stream stream = await response.Content.ReadAsStreamAsync();
-DataTable? table = await excelService.StreamToDataTableAsync(
+DataTable? table = excelService.StreamToDataTable(
     stream,
     sheetName: "Users",
     cancellationToken: cancellationToken);
@@ -177,7 +172,7 @@ DataTable? table = await excelService.StreamToDataTableAsync(
 
 ### Stream Cancellation
 
-All asynchronous stream-import overloads accept an optional `CancellationToken`. Cancellation is cooperative: it is checked before import, while a non-seekable stream is buffered, and during conversion loops. NPOI, EPPlus, and ClosedXML parse workbooks synchronously, so a request received during their internal CPU-bound parsing phase is observed only after that phase reaches the next check point, where `OperationCanceledException` is thrown. Pass the token from the calling request or background operation.
+All stream-import methods accept an optional `CancellationToken`. Cancellation is cooperative: it is checked before import, while a non-seekable stream is buffered, and during conversion loops. NPOI and ClosedXML parse workbooks synchronously, so a request received during their internal CPU-bound parsing phase is observed only after that phase reaches the next check point, where `OperationCanceledException` is thrown.
 
 ### 5. AOT-Friendly Exports
 
@@ -193,12 +188,12 @@ var columns = new[]
     new ExcelExportColumn<User>("Department", user => user.Department, typeof(string))
 };
 
-await excelService.CollectionToExcelAsync(users, columns, filePath, "Users");
+string exportPath = excelService.CollectionToExcel(users, columns, filePath, "Users");
 
 using var template = excelService.CreateExcelTemplate(columns, "Users");
 ```
 
-These overloads build a `DataTable` from explicit column definitions and then reuse the existing `DataTable` export pipeline, so no property reflection is required.
+These overloads invoke the column selectors and write directly to the worksheet. They use no property reflection and create no intermediate `DataTable`. When the input is not already a list, only the object references are materialized so the exporter can determine the row count and formatting range.
 
 ## 📝 Core Interfaces
 
@@ -217,30 +212,15 @@ public interface IExcelService
     
     // Import single worksheet as object list
     List<T>? ExcelToList<T>(string filePath, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false) where T : class, new();
+    List<T>? ExcelToList<T>(string filePath, Func<ExcelRow, T> map, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false);
     List<T>? StreamToList<T>(Stream stream, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default) where T : class, new();
+    List<T>? StreamToList<T>(Stream stream, Func<ExcelRow, T> map, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default);
     
-    // Import entire workbook as DataSet (multiple overloads)
-    DataSet? ExcelToDataSet(string filePath, int headerRowIndex = 0, bool addEmptyRow = false);
-    DataSet? ExcelToDataSet(string filePath, IEnumerable<string>? sheetNames, int headerRowIndex = 0, bool addEmptyRow = false);
-    DataSet? ExcelToDataSet(string filePath, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false);
-    DataSet? StreamToDataSet(Stream stream, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default);
-    DataSet? StreamToDataSet(Stream stream, IEnumerable<string>? sheetNames, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default);
-    DataSet? StreamToDataSet(Stream stream, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false, CancellationToken cancellationToken = default);
-    DataSet? StreamToDataSet(Stream stream, IEnumerable<string>? sheetNames, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false, CancellationToken cancellationToken = default);
-    
-    // Async imports - async file opening plus synchronous provider parsing isolation
-    Task<DataTable?> ExcelToDataTableAsync(string filePath, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false);
-    Task<List<T>?> ExcelToListAsync<T>(string filePath, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false) where T : class, new();
-    Task<DataSet?> ExcelToDataSetAsync(string filePath, int headerRowIndex = 0, bool addEmptyRow = false);
-    Task<DataSet?> ExcelToDataSetAsync(string filePath, IEnumerable<string>? sheetNames, int headerRowIndex = 0, bool addEmptyRow = false);
-    Task<DataSet?> ExcelToDataSetAsync(string filePath, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false);
-    
-    // Async Stream processing - Virtual methods, subclasses can override for true async
-    Task<DataTable?> StreamToDataTableAsync(Stream stream, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false);
-    Task<List<T>?> StreamToListAsync<T>(Stream stream, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false) where T : class, new();
-    Task<DataSet?> StreamToDataSetAsync(Stream stream, int headerRowIndex = 0, bool addEmptyRow = false);
-    Task<DataSet?> StreamToDataSetAsync(Stream stream, IEnumerable<string>? sheetNames, int headerRowIndex = 0, bool addEmptyRow = false);
-    Task<DataSet?> StreamToDataSetAsync(Stream stream, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false);
+    // Import selected worksheets as a DataSet
+    DataSet? ExcelToDataSet(string filePath, IEnumerable<string>? sheetNames = null, int headerRowIndex = 0, bool addEmptyRow = false);
+    DataSet? ExcelToDataSet(string filePath, Func<string, int?> headerRowIndexSelector, IEnumerable<string>? sheetNames = null, bool addEmptyRow = false);
+    DataSet? StreamToDataSet(Stream stream, IEnumerable<string>? sheetNames = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default);
+    DataSet? StreamToDataSet(Stream stream, Func<string, int?> headerRowIndexSelector, IEnumerable<string>? sheetNames = null, bool addEmptyRow = false, CancellationToken cancellationToken = default);
     
     #endregion
 
@@ -250,14 +230,12 @@ public interface IExcelService
     string DataTableToExcel(DataTable dataTable, string fullFileName, string sheetsName = "Sheet1", string title = "");
     string DataSetToExcel(DataSet dataSet, string fullFileName, string defaultSheetName = "Sheet");
     string CollectionToExcel<T>(List<T> list, string fullFileName, string sheetsName = "Sheet1", string title = "") where T : class;
+    string CollectionToExcel<T>(IEnumerable<T> items, IEnumerable<ExcelExportColumn<T>> columns, string fullFileName, string sheetsName = "Sheet1", string title = "");
     
     // Export to memory stream
     MemoryStream CollectionToMemoryStream<T>(List<T> list, string sheetsName = "Sheet1", string title = "") where T : class;
+    MemoryStream CollectionToMemoryStream<T>(IEnumerable<T> items, IEnumerable<ExcelExportColumn<T>> columns, string sheetsName = "Sheet1", string title = "");
     MemoryStream DataTableToMemoryStream(DataTable dataTable, string sheetsName = "Sheet1", string title = "");
-    
-    // Async exports
-    Task<string> DataTableToExcelAsync(DataTable dataTable, string fullFileName, string sheetsName = "Sheet1", string title = "");
-    Task<string> CollectionToExcelAsync<T>(List<T> list, string fullFileName, string sheetsName = "Sheet1", string title = "") where T : class;
     
     // Create template
     MemoryStream CreateExcelTemplate<T>() where T : class, new();
@@ -273,44 +251,27 @@ Inherits from `IExcelService` and provides advanced customization with `Action<T
 ```csharp
 public interface IExcel<out TWorksheet> : IExcelService where TWorksheet : class
 {
-    #region Advanced Export Functions - Support Custom Operations
-    
-    // Export with custom cell and style operations
-    string DataTableToExcel(DataTable dataTable, string fullFileName, string sheetsName = "Sheet1", string title = "",
-        Action<TWorksheet, DataColumnCollection, DataRowCollection>? action = null, 
-        Action<TWorksheet>? styleAction = null);
-        
-    string DataSetToExcel(DataSet dataSet, string fullFileName, string defaultSheetName = "Sheet",
-        Action<TWorksheet, DataColumnCollection, DataRowCollection>? action = null, 
-        Action<TWorksheet>? styleAction = null);
-
-    // Export each DataTable as a worksheet with per-worksheet customization
     string DataSetToExcel(DataSet dataSet, string fullFileName,
         Action<IWorksheetExportContext<TWorksheet>> worksheetAction,
         string defaultSheetName = "Sheet");
-        
-    string CollectionToExcel<T>(List<T> list, string fullFileName, string sheetsName = "Sheet1", string title = "",
-        Action<TWorksheet, PropertyInfo[]>? action = null, 
+
+    string DataTableToExcel(DataTable dataTable, string fullFileName,
+        Action<TWorksheet, DataColumnCollection, DataRowCollection>? action,
+        string sheetsName = "Sheet1", string title = "",
+        Action<TWorksheet>? styleAction = null);
+
+    string CollectionToExcel<T>(List<T> list, string fullFileName,
+        Action<TWorksheet, PropertyInfo[]>? action,
+        string sheetsName = "Sheet1", string title = "",
         Action<TWorksheet>? styleAction = null) where T : class;
-        
+
     MemoryStream CollectionToMemoryStream<T>(List<T> list, string sheetsName = "Sheet1", string title = "",
-        Action<TWorksheet, PropertyInfo[]>? action = null, 
+        Action<TWorksheet, PropertyInfo[]>? action = null,
         Action<TWorksheet>? styleAction = null) where T : class;
-        
+
     MemoryStream DataTableToMemoryStream(DataTable dataTable, string sheetsName = "Sheet1", string title = "",
-        Action<TWorksheet, DataColumnCollection, DataRowCollection>? action = null, 
+        Action<TWorksheet, DataColumnCollection, DataRowCollection>? action = null,
         Action<TWorksheet>? styleAction = null);
-        
-    // Async exports
-    Task<string> DataTableToExcelAsync(DataTable dataTable, string fullFileName, string sheetsName = "Sheet1", string title = "",
-        Action<TWorksheet, DataColumnCollection, DataRowCollection>? action = null, 
-        Action<TWorksheet>? styleAction = null);
-        
-    Task<string> CollectionToExcelAsync<T>(List<T> list, string fullFileName, string sheetsName = "Sheet1", string title = "",
-        Action<TWorksheet, PropertyInfo[]>? action = null, 
-        Action<TWorksheet>? styleAction = null) where T : class;
-    
-    #endregion
 }
 ```
 
@@ -319,10 +280,11 @@ public interface IExcel<out TWorksheet> : IExcelService where TWorksheet : class
 - **Advanced Customization**: Use `IExcel<TWorksheet>` when you need custom cell styles, merged cells, etc.
 - **Dependency Injection**: Both interfaces can be injected; `IExcel<TWorksheet>` instances can be upcast to `IExcelService`
 
-**Async Implementation Notes:**
-- ✅ **File I/O**: Uses true async (`FileStream` with `useAsync: true`)
-- ⚠️ **Excel Processing**: Provider parsing is synchronous and runs through `Task.Run`; callers should limit concurrent large imports
-- 🔧 **Extensible**: Subclasses can override `StreamToXXXAsync` methods for custom async implementations
+**Export Memory Behavior:**
+- `DataTableToExcel`, `DataSetToExcel`, and `CollectionToExcel` write the completed workbook directly to a `FileStream`. They avoid the former extra full-size `MemoryStream` copy.
+- `DataTableToMemoryStream` and `CollectionToMemoryStream` intentionally keep the complete generated file in memory. Use them only when the caller really needs an in-memory payload.
+- ClosedXML and NPOI still construct their workbook object models in memory and serialize synchronously. Direct file output removes the additional output buffer; it does not make workbook generation streaming.
+- File exports serialize to a temporary file in the destination directory and publish it atomically after closing it. Serialization failure neither truncates an existing file nor publishes an incomplete new file. The directory must permit file creation and renaming.
 
 ## 🎨 Advanced Features
 
@@ -350,13 +312,11 @@ DataSet? flexibleHeaders = excelService.ExcelToDataSet("workbook.xlsx", sheetNam
     };
 });
 
-// 4. Async import
-DataSet? result = await excelService.ExcelToDataSetAsync("large-workbook.xlsx", headerRowIndex: 0);
-
-// 5. Backward compatibility mode - compatible with old NPOIHelper.ImportExcelToDs method
-// Supports comma-separated worksheet name strings
-DataSet? compatibleResult = excelService.ExcelToDataSet("workbook.xlsx", "Sheet1,Sheet2,Sheet3", headerRowIndex: 0);
-DataSet? asyncCompatible = await excelService.ExcelToDataSetAsync("workbook.xlsx", "UserData, OrderData", headerRowIndex: 1);
+// 4. Import selected worksheets
+DataSet? result = excelService.ExcelToDataSet(
+    "large-workbook.xlsx",
+    ["UserData", "OrderData"],
+    headerRowIndex: 0);
 
 // Access imported data
 if (result is not null)
@@ -431,7 +391,9 @@ public class AdvancedExcelService
 
     public string ExportWithCustomStyle(List<User> users, string filePath)
     {
-        return _npoiExcel.CollectionToExcel(users, filePath, "UserList", "User Data Report",
+        return _npoiExcel.CollectionToExcel(
+            users,
+            filePath,
             // Custom cell operations
             action: (sheet, properties) =>
             {
@@ -442,6 +404,8 @@ public class AdvancedExcelService
                 // Merge cells
                 sheet.AddMergedRegion(new CellRangeAddress(0, 0, 0, properties.Length - 1));
             },
+            sheetsName: "UserList",
+            title: "User Data Report",
             // Custom style operations
             styleAction: (sheet) =>
             {
@@ -496,7 +460,12 @@ public class StyledExcelService
 
     public string ExportWithStyles(List<User> users, string filePath)
     {
-        return _npoiExcel.CollectionToExcel(users, filePath, "UserData", "User Information",
+        return _npoiExcel.CollectionToExcel(
+            users,
+            filePath,
+            action: null,
+            sheetsName: "UserData",
+            title: "User Information",
             styleAction: (sheet) =>
             {
                 // Create styles
@@ -535,11 +504,10 @@ public class StyledExcelService
 ### Large Data Processing
 
 ```csharp
-// Async export of large datasets
+// Direct file export avoids an additional full-size output buffer.
 var largeDataList = GetLargeDataSet(); // Assume 100k records
 
-// Use true async I/O
-string filePath = await excelService.CollectionToExcelAsync(
+string filePath = excelService.CollectionToExcel(
     largeDataList, 
     "huge_data.xlsx", 
     "DataExport"
@@ -547,6 +515,8 @@ string filePath = await excelService.CollectionToExcelAsync(
 
 Console.WriteLine($"Export completed: {filePath}");
 ```
+
+Large exports are still bounded by the chosen provider's in-memory workbook model. Prefer direct file export over a memory-stream export when an in-memory payload is not required.
 
 ### Excel Template Filling
 
@@ -557,17 +527,20 @@ Console.WriteLine($"Export completed: {filePath}");
 ### Custom Excel Implementation
 
 ```csharp
-public class MyCustomExcel : AbstractExcelService<MyWorkbook, MyWorksheet>
+public class MyCustomExcel : ExcelBase<MyWorkbook, MyWorksheet>
 {
     public MyCustomExcel(ExcelOptions? options = null) : base(options) { }
 
-    // Implement abstract methods...
-    protected override MyWorkbook CreateWorkbookInternal() { /* ... */ }
-    protected override MyWorksheet GetWorksheetInternal(MyWorkbook workbook, string sheetName) { /* ... */ }
-    // More method implementations...
+    // Implement the remaining provider-specific abstract members.
+    protected override void WriteWorkbook(MyWorkbook workbook, Stream destination)
+    {
+        // Call the provider's synchronous stream-writing API here.
+    }
 }
 
 // Register custom implementation
 services.AddSingleton<IExcelService, MyCustomExcel>();
 services.AddSingleton<IExcel<MyWorksheet>, MyCustomExcel>();
 ```
+
+Providers deriving from `ExcelBase<TWorkbook, TWorksheet>` must implement `WriteWorkbook(TWorkbook, Stream)`. Write directly to the supplied stream instead of creating a `MemoryStream`, so file exports retain the direct-write behavior.

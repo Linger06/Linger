@@ -125,7 +125,7 @@ public static class OSPlatformHelper
 
         // 先检测特定框架，避免顺序依赖问题
         IsNetCore = RuntimeInformation.FrameworkDescription.StartsWith(".NET Core", StringComparison.OrdinalIgnoreCase);
-        IsNetFramework = RuntimeInformation.FrameworkDescription.StartsWith(".NET Framework");
+        IsNetFramework = RuntimeInformation.FrameworkDescription.StartsWith(".NET Framework", StringComparison.OrdinalIgnoreCase);
 
         // 然后再判断是否为 .NET 5+（新版 .NET）
         // .NET 5+ 的框架描述通常以 ".NET" 开头，但不包含 ".NET Core" 或 ".NET Framework" 前缀。
@@ -167,19 +167,14 @@ public static class OSPlatformHelper
     }
 
     /// <summary>
-    /// 获取操作系统版本信息
-    /// </summary>
-    /// <returns>操作系统版本</returns>
-    public static Version GetOSVersion()
-    {
-        return Environment.OSVersion.Version;
-    }
-
-    /// <summary>
     /// 检查当前运行时版本是否满足最低版本要求
     /// </summary>
     /// <param name="minimumVersion">最低版本要求</param>
     /// <returns>是否满足版本要求</returns>
+    /// <remarks>
+    /// 比较 <see cref="Environment.Version"/> 返回的运行时版本。
+    /// .NET Framework 4.x 返回 CLR 的 4.0.x 版本，而非已安装的 Framework 产品版本。
+    /// </remarks>
     public static bool IsRuntimeVersionAtLeast(Version minimumVersion)
     {
 #if NET6_0_OR_GREATER

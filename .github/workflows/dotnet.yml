@@ -1,6 +1,4 @@
-# This workflow will build a .NET project
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-net
-
+# This workflow builds/tests the solution on Windows and runs portable tests on Linux.
 name: Build, Test, and Publish
 
 on:
@@ -12,7 +10,6 @@ on:
 
 jobs:
   build-and-test:
-
     runs-on: windows-latest
 
     steps:
@@ -20,7 +17,11 @@ jobs:
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: 10.0.x
+        dotnet-version: |
+          11.0.x
+          10.0.x
+          9.0.x
+          8.0.x
     - name: Restore dependencies
       run: dotnet restore
     - name: Build
@@ -28,25 +29,90 @@ jobs:
     - name: Test
       run: dotnet test Linger.slnx --configuration Release --no-build --no-restore --verbosity normal
 
-  publish:
-    needs: build-and-test
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: windows-latest
+  cross-platform-tests:
+    runs-on: ubuntu-latest
 
     steps:
     - uses: actions/checkout@v4
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: 10.0.x
+        dotnet-version: |
+          11.0.x
+          10.0.x
+          8.0.x
+    - name: Test portable target frameworks
+      shell: bash
+      run: |
+        set -euo pipefail
+        for project in tests/*/*.csproj; do
+          dotnet test "$project" --configuration Release --framework net8.0 --verbosity minimal
+        done
+
+  publish:
+    needs: [build-and-test, cross-platform-tests]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: |
+          11.0.x
+          10.0.x
     - name: Restore dependencies
       run: dotnet restore
     - name: Build packages
       run: |
         dotnet build Linger.slnx --configuration Release --no-restore
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         dotnet pack Linger.slnx --configuration Release --no-build --no-restore --output ./nupkg
+    - name: Verify release tag and package inventory
+      shell: pwsh
+      env:
+        RELEASE_TAG: ${{ github.ref_name }}
+      run: |
+        $version = ([xml](Get-Content -Raw src/Directory.Build.props)).GetElementsByTagName('Version')[0].InnerText
+        if (!$version -or $env:RELEASE_TAG -cne "v$version")
+        {
+          throw "Tag $env:RELEASE_TAG does not match package version $version."
+        }
+
+        # 从源码项目生成清单，避免解决方案漏收项目或意外发布测试包。
+        $expected = foreach ($project in Get-ChildItem src/*/*.csproj)
+        {
+          $xml = [xml](Get-Content -Raw -LiteralPath $project.FullName)
+          $id = $xml.SelectSingleNode('/Project/PropertyGroup/PackageId').InnerText
+          if (!$id) { $id = $project.BaseName }
+          "$id.$version.nupkg"
+          "$id.$version.snupkg"
+        }
+        $actual = @(Get-ChildItem ./nupkg -File | Where-Object Extension -in '.nupkg', '.snupkg' | ForEach-Object Name)
+        $diff = Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive
+        if ($diff)
+        {
+          throw "Unexpected or missing packages:`n$($diff | Out-String)"
+        }
+    - name: NuGet login (OIDC)
+      uses: NuGet/login@v1
+      id: nuget-login
+      with:
+        user: ${{ secrets.NUGET_USER }}
     - name: Publish to NuGet
-      run: dotnet nuget push nupkg\*.nupkg --source https://api.nuget.org/v3/index.json --api-key ${{secrets.NUGET_API_KEY}} --skip-duplicate
+      env:
+        NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+      run: |
+        if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY))
+        {
+          throw "NuGet Trusted Publishing did not return an API key. Check the NuGet.org trusted publishing policy and NUGET_USER."
+        }
+
+        dotnet nuget push nupkg\*.nupkg --source https://api.nuget.org/v3/index.json --api-key "$env:NUGET_API_KEY" --skip-duplicate
 
   release:
     needs: publish
@@ -69,4 +135,14 @@ jobs:
           exit 0
         }
 
-        gh release create $env:RELEASE_TAG --verify-tag --generate-notes --title $env:RELEASE_TAG
+        $options = @('--verify-tag', '--generate-notes', '--title', $env:RELEASE_TAG)
+        if ($env:RELEASE_TAG.Contains('-'))
+        {
+          $options += '--prerelease'
+        }
+        if ($env:RELEASE_TAG -eq 'v2.0.0')
+        {
+          $guide = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/blob/$env:RELEASE_TAG/src/Linger"
+          $options += @('--notes', "Linger 2.0 adds .NET 11 support and separates JSON and reflection into optional packages. Review breaking changes and deployment settings before upgrading: [Migration guide]($guide/MIGRATION.md) · [中文迁移指南]($guide/MIGRATION.zh-CN.md).")
+        }
+        gh release create $env:RELEASE_TAG @options

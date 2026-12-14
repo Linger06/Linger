@@ -2,7 +2,7 @@
 
 A modern operation result handling library designed with a functional style approach, helping developers handle various operation results more elegantly. By using the Result pattern instead of exceptions, it enables more controllable and predictable error handling processes.
 
-> Upgrading from 1.6 to 2.0? See [Preparing for Linger 2.0](https://github.com/Linger06/Linger/blob/v1.6.0/src/Linger/MIGRATION.md).
+> Upgrading from 1.x? See the [2.0 migration guide](https://github.com/Linger06/Linger/blob/v2.0.0/src/Linger/MIGRATION.md).
 
 ## Features
 
@@ -120,81 +120,35 @@ var finalResult = GetUser(123)
 
 ### Async Support
 
-All async extension methods require a `CancellationToken` parameter for proper cancellation support:
+`MapAsync` and `BindAsync` support both `Result<T>` and `Task<Result<T>>`, allowing asynchronous results to be composed directly. The `CancellationToken` is passed to each mapping or binding delegate:
 
 ```csharp
-// Async operations with CancellationToken
-var result = await GetUserAsync(123)
-    .MapAsync(async (user, token) => await GetUserPreferencesAsync(user, token), cancellationToken)
-    .BindAsync(async (prefs, token) => await UpdatePreferencesAsync(prefs, token), cancellationToken);
-```
-
-### Async Support with CancellationToken
-
-```csharp
-// All async extension methods support CancellationToken for cancellable operations
 public async Task<Result<OrderSummary>> ProcessOrderAsync(int orderId, CancellationToken cancellationToken)
 {
-    return await GetOrderAsync(orderId)
-        // MapAsync with CancellationToken
-        .MapAsync(async (order, token) => 
-        {
-            // Perform async transformation with cancellation support
-            return await CalculateTotalAsync(order, token);
-        }, cancellationToken)
-        
-        // BindAsync with CancellationToken
-        .BindAsync(async (total, token) => 
-        {
-            // Chain another Result-returning async operation
-            return await ValidatePaymentAsync(total, token);
-        }, cancellationToken)
-        
-        // EnsureAsync with CancellationToken
-        .EnsureAsync(
-            async (payment, token) => await CheckInventoryAsync(payment, token),
-            new Error("Inventory", "Insufficient inventory"),
+    return await GetOrderAsync(orderId, cancellationToken)
+        .MapAsync(
+            (order, token) => CalculateTotalAsync(order, token),
             cancellationToken)
-        
-        // MatchAsync with CancellationToken
-        .MatchAsync(
-            async (payment, token) => 
-            {
-                await SendConfirmationEmailAsync(payment, token);
-                return Result<OrderSummary>.Success(new OrderSummary(payment));
-            },
-            async (errors, token) => 
-            {
-                await LogErrorsAsync(errors, token);
-                return Result<OrderSummary>.Failure(errors);
-            },
+        .BindAsync(
+            (total, token) => ValidatePaymentAsync(total, token),
             cancellationToken);
 }
+```
 
-// Example: Using with HttpClient or database operations
-public async Task<Result<User>> UpdateUserWithCancellationAsync(
-    User user, 
-    CancellationToken cancellationToken)
-{
-    return await ValidateUser(user)
-        .MapAsync(async (validUser, token) => 
-        {
-            // Database operation with cancellation
-            await _dbContext.Users.AddAsync(validUser, token);
-            await _dbContext.SaveChangesAsync(token);
-            return validUser;
-        }, cancellationToken)
-        .EnsureAsync(
-            async (savedUser, token) => 
-            {
-                // Verify the save operation
-                var exists = await _dbContext.Users
-                    .AnyAsync(u => u.Id == savedUser.Id, token);
-                return exists;
-            },
-            new Error("Database", "User save verification failed"),
-            cancellationToken);
-}
+The upstream asynchronous method should still receive the same `CancellationToken`; the Task extensions only await the result and continue the composition.
+
+Use `MatchAsync` to handle success or failure asynchronously and `EnsureAsync` to validate a successful value asynchronously:
+
+```csharp
+await result.MatchAsync(
+    (order, token) => PublishOrderAsync(order, token),
+    (errors, token) => LogErrorsAsync(errors, token),
+    cancellationToken);
+
+Result<User> activeUser = await userResult.EnsureAsync(
+    (user, token) => IsActiveAsync(user, token),
+    new Error("User.Inactive", "User is not active"),
+    cancellationToken);
 ```
 
 ### Using Result.Create for Condition Checking
@@ -223,9 +177,9 @@ public Result<string> ValidateAndReturnPassword(string password)
 }
 ```
 
-## Implicit Conversion and Elegant Syntax
+## Implicit Conversion
 
-Linger.Results provides powerful implicit conversion features to make your code more concise and elegant. It supports three types of implicit conversions:
+Linger.Results supports conversions between `Result` and `Result<T>`. Conversion from a value to `Result<T>` remains available for migration but is obsolete; prefer explicit factories.
 
 ### 1. Implicit Conversion from Result to Result&lt;T&gt;
 
@@ -281,36 +235,33 @@ public Result ProcessUser(int userId)
 }
 ```
 
-### 3. Implicit Conversion from T to Result&lt;T&gt;
+### 3. Obsolete: Implicit Conversion from T to Result&lt;T&gt;
 
 ```csharp
 public Result<User> GetDefaultUser()
 {
     var defaultUser = new User { Name = "Default User", Email = "default@example.com" };
     
-    // Object automatically converts to successful Result<User>
-    return defaultUser;
+    return Result<User>.Success(defaultUser);
 }
 
 public Result<string> GetConfigValue(string key)
 {
     string value = _configuration[key];
     
-    // If value is null, automatically creates failure result
-    // If value is not null, automatically creates success result
-    return value; // Equivalent to Result<string>.Create(value)
+    return Result<string>.Create(value);
 }
 ```
 
 ### Chained Conversion Examples
 
 ```csharp
-// Demonstrates different return types that can implicitly convert to Result<User>
+// Result-to-Result conversions remain supported.
 private Result<User> GetUserById(int id)
 {
     return id switch
     {
-        1 => _testUser,                     // User → Result<User>
+        1 => Result<User>.Success(_testUser),
         0 => Result.Success(),              // Result → Result<User>  
         _ => Result.Failure("User not found") // Result → Result<User>
     };
@@ -322,7 +273,6 @@ private Result ProcessUserData(Result<User> userResult)
     // Result<User> → Result
     return userResult; 
 }
-```
 ```
 
 ### API Design Principles
@@ -338,9 +288,11 @@ After optimization, Linger.Results follows these design principles:
 
 ⚠️ **Important Notes**:
 - `Result<T>` → `Result` conversion will **lose value information**, as non-generic Result doesn't store specific values
+- Conversions between `Result` and `Result<T>` preserve the original `Status` and errors; for example, `NotFound` does not become `Error`
 - In `T` → `Result<T>` conversion, if value is `null`, it automatically creates a failure result
 - Accessing `.Value` property on a failed `Result<T>` will throw `InvalidOperationException`
 - Recommended to use `.ValueOrDefault` or `.TryGetValue()` for safe value access
+- Results snapshot their error collection when created, so later changes to the source collection do not change the result
 
 ```csharp
 // Correct usage examples
@@ -359,15 +311,20 @@ var safeUser = userResult.ValueOrDefault;
 var user = userResult.Value; // May throw InvalidOperationException
 ```
 
-### Error Handling
+### Exception Boundaries
 
 ```csharp
-// Use Try method to catch exceptions and convert to results
-var result = ResultExtensions.Try(
-    () => SomeOperationThatMightThrow(),
-    ex => ex.ToError()
-);
+try
+{
+    return Result.Success(int.Parse(value));
+}
+catch (FormatException ex)
+{
+    return Result<int>.Failure(new Error("Value.Invalid", ex.Message));
+}
 ```
+
+Catch only specific exceptions that can be converted into domain errors. Unexpected and cancellation exceptions should continue propagating.
 
 ## Advanced Usage
 
@@ -480,17 +437,17 @@ public Result<User> GetUser(int id, string token)
    - Define domain-specific error constants
    - Use structured error codes (like "Category.SubCategory.Error")
 
-4. **Leverage implicit conversion to simplify code**:
-   - In methods returning `Result<T>`, you can directly return `Result.Failure()` or `Result.NotFound()`
-   - This makes code more concise and elegant while maintaining type safety
+4. **Use explicit value factories**:
+   - Use `Result<T>.Success(value)` for a known non-null value
+   - Use `Result<T>.Create(value)` when null should produce a failure
 
 5. **Use API correctly**:
    - For generic results, use `Result<T>.Success()`, `Result<T>.Failure()` methods directly
-   - Leverage implicit conversion from `Result` to `Result<T>` instead of relying on removed forwarding methods
+   - Conversion from `Result` to `Result<T>` remains available for failure propagation
 
 6. **Leverage method chaining**:
    - Use functional composition instead of traditional conditional statements
-   - Map, Bind, Tap methods can greatly improve code readability
+   - Map, Bind, and Ensure can improve code readability
 
 7. **For Web APIs**:
    - Combine with [Linger.Results.AspNetCore](../Linger.Results.AspNetCore/README.md) package to convert to HTTP responses
@@ -510,23 +467,25 @@ public Result<User> GetUser(int id, string token)
 
 MIT
 
-## Migration from ExecuteResult
+## Migration from 1.x result types
 
-> ⚠️ **Note**: `ExecuteResult`, `ExecuteResult<T>`, and `ErrorObj` are now obsolete and will be removed in a future version. Please migrate to `Result` and `Result<T>`.
+`ExecuteResult`, `ExecuteResult<T>`, and `ErrorObj` were removed in 2.0. Use
+`Result`, `Result<T>`, and `Error` instead.
 
 ```csharp
-// Old code (deprecated)
-var result = new ExecuteResult(true, "Success");
-var resultWithValue = new ExecuteResult<User>(user);
-
-// New code (recommended)
 var result = Result.Success();
 var resultWithValue = Result.Success(user);
 
-// Accessing errors
-// Old: result.Message
-// New: result.FirstError.Message or result.Errors
+var message = result.FirstError.Message;
+var errors = result.Errors;
 ```
+
+### 2.0 API changes
+
+- `Result` and `Result<T>` are sealed. Derive a domain type through composition instead.
+- `Errors` is exposed as `IReadOnlyList<Error>` so callers can rely on stable, indexed, read-only results.
+- `Failure(IEnumerable<Error>)` and `NotFound(IEnumerable<Error>)` remain available for existing callers. Use the `params Error[]` overloads when a concise call is preferred.
+- Implicit conversion from `TValue` to `Result<TValue>` is obsolete. Use `Result<TValue>.Create(value)` or `Result<TValue>.Success(value)` explicitly.
 
 ### FirstError Property
 

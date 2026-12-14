@@ -1,107 +1,23 @@
-using System.Reflection;
 using Linger.Extensions.Core;
-using Linger.Helper;
-using Linger.Json.JsonConverter;
 
 namespace Linger.Extensions.Data;
 
 /// <summary>
 /// Extensions for <see cref="DataTable"/> with performance optimizations.
 /// </summary>
-public static class DataTableExtensions
+public static partial class DataTableExtensions
 {
-#if NET451_OR_GREATER || NETSTANDARD || NET5_0_OR_GREATER
     /// <summary>
-    /// Converts the current <see cref="DataTable"/> synchronously and returns the result in a completed task.
-    /// </summary>
-    /// <typeparam name="T">The type of elements to convert to.</typeparam>
-    /// <param name="dt">The <see cref="DataTable"/> to convert.</param>
-    /// <returns>A completed task containing the converted <see cref="List{T}"/>.</returns>
-    /// <example>
-    /// <code>
-    /// DataTable table = GetDataTable();
-    /// List&lt;MyClass&gt;? list = table.ToList&lt;MyClass&gt;();
-    /// </code>
-    /// </example>
-#if NET5_0_OR_GREATER
-    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("This method uses reflection to map properties. Prefer the mapper overload ToList<T>(DataTable?, Func<DataRow, T>) for AOT/trimming scenarios.")]
-#endif
-    [Obsolete("This method performs synchronous reflection-based work. Use an explicit mapper or factory overload, or add Linger.Reflection and use ToList<T>() after upgrading to 2.0.0. This API will be removed from Linger.Utils in 2.0.0.")]
-    public static Task<List<T>?> ToListAsync<T>(this DataTable dt) where T : class, new()
-    {
-        return Task.FromResult(dt.ToList<T>());
-        //return await Task.Run(dt.ToList<T>).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Converts the current <see cref="DataTable"/> synchronously using a caller-provided mapper and returns the result in a completed task.
-    /// This overload avoids reflection and is suitable for AOT/trimming scenarios.
-    /// </summary>
-    /// <typeparam name="T">The type of elements to convert to.</typeparam>
-    /// <param name="dt">The <see cref="DataTable"/> to convert.</param>
-    /// <param name="map">A mapper that converts each <see cref="DataRow"/> to <typeparamref name="T"/>.</param>
-    /// <returns>A completed task containing the converted <see cref="List{T}"/>.</returns>
-    /// <example>
-    /// <code>
-    /// DataTable table = GetDataTable();
-    /// List&lt;MyClass&gt; list = table.ToList(row =&gt; new MyClass
-    /// {
-    ///     Id = row["Id"].ToIntOrDefault(),
-    ///     Name = row["Name"]?.ToString()
-    /// });
-    /// </code>
-    /// </example>
-    [Obsolete("This method performs synchronous in-memory work. Use ToList<T>(DataTable?, Func<DataRow, T>) instead. This API will be removed in 2.0.0.")]
-    public static Task<List<T>> ToListAsync<T>(this DataTable dt, Func<DataRow, T> map)
-    {
-        ArgumentNullException.ThrowIfNull(dt);
-        ArgumentNullException.ThrowIfNull(map);
-
-        return Task.FromResult(dt.ToList(map)!);
-    }
-
-    /// <summary>
-    /// Converts the current <see cref="DataTable"/> synchronously using a caller-provided factory and
-    /// column setter map, then returns the result in a completed task.
-    /// This overload avoids reflection and is suitable for AOT/trimming scenarios.
-    /// </summary>
-    /// <typeparam name="T">The type of elements to convert to.</typeparam>
-    /// <param name="dt">The <see cref="DataTable"/> to convert.</param>
-    /// <param name="factory">Factory used to create each target item.</param>
-    /// <param name="columnSetters">Column name to setter delegate map. Column matching is case-insensitive.</param>
-    /// <returns>A completed task containing the converted <see cref="List{T}"/>.</returns>
-    /// <example>
-    /// <code>
-    /// DataTable table = GetDataTable();
-    /// var list = table.ToList(
-    ///     () =&gt; new MyClass(),
-    ///     new Dictionary&lt;string, Action&lt;MyClass, object?&gt;&gt;
-    ///     {
-    ///         ["Id"] = (x, v) =&gt; x.Id = Convert.ToInt32(v),
-    ///         ["Name"] = (x, v) =&gt; x.Name = v?.ToString()
-    ///     });
-    /// </code>
-    /// </example>
-    [Obsolete("This method performs synchronous in-memory work. Use ToList<T>(DataTable?, Func<T>, IReadOnlyDictionary<string, Action<T, object?>>) instead. This API will be removed in 2.0.0.")]
-    public static Task<List<T>> ToListAsync<T>(
-        this DataTable dt,
-        Func<T> factory,
-        IReadOnlyDictionary<string, Action<T, object?>> columnSetters)
-    {
-        ArgumentNullException.ThrowIfNull(dt);
-        ArgumentNullException.ThrowIfNull(factory);
-        ArgumentNullException.ThrowIfNull(columnSetters);
-
-        return Task.FromResult(dt.ToList(factory, columnSetters)!);
-    }
-
-#endif
-
-    /// <summary>
-    /// Removes empty rows from the current <see cref="DataTable"/>.
+    /// Removes rows whose every column is <see langword="null"/>, <see cref="DBNull"/>, or an empty string.
     /// </summary>
     /// <param name="dt">The <see cref="DataTable"/> to remove empty rows from.</param>
-    /// <returns>The <see cref="DataTable"/> with empty rows removed.</returns>
+    /// <returns>
+    /// The same <see cref="DataTable"/> instance, or <see langword="null"/> when <paramref name="dt"/> is <see langword="null"/>.
+    /// </returns>
+    /// <remarks>
+    /// Unlike <c>Find</c>, <c>Sort</c>, and <c>Distinct</c>, this method modifies <paramref name="dt"/> in place.
+    /// Clone the table first when the original rows must be kept.
+    /// </remarks>
     /// <example>
     /// <code>
     /// DataTable table = GetDataTable();
@@ -117,6 +33,11 @@ public static class DataTableExtensions
 
         for (var i = dt.Rows.Count - 1; i >= 0; i--)
         {
+            if (dt.Rows[i].RowState == DataRowState.Deleted)
+            {
+                continue;
+            }
+
             var emptyColumnCount = 0;
             for (var j = 0; j < dt.Columns.Count; j++)
             {
@@ -150,6 +71,8 @@ public static class DataTableExtensions
     /// DataTable result = table.Find("ColumnName = 'Value'");
     /// </code>
     /// </example>
+    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode(
+        "The filter expression may reference members that are removed by trimming.")]
     public static DataTable Find(this DataTable sourceTable, string condition)
     {
         DataRow[] foundRows = sourceTable.Select(condition);
@@ -177,7 +100,8 @@ public static class DataTableExtensions
     /// </example>
     public static DataTable Sort(this DataTable sourceTable, string sortingExpression)
     {
-        var view = new DataView(sourceTable) { Sort = sortingExpression };
+        using var view = new DataView(sourceTable) { Sort = sortingExpression };
+
         return view.ToTable();
     }
 
@@ -195,7 +119,9 @@ public static class DataTableExtensions
     /// </example>
     public static DataTable Distinct(this DataTable sourceTable, string[] distinctColumns)
     {
-        return new DataView(sourceTable).ToTable(true, distinctColumns);
+        using var view = new DataView(sourceTable);
+
+        return view.ToTable(true, distinctColumns);
     }
 
     /// <summary>
@@ -210,11 +136,45 @@ public static class DataTableExtensions
     /// double sum = table.Sum("ColumnName");
     /// </code>
     /// </example>
+    /// <exception cref="InvalidCastException">A non-null column value cannot be converted to <see cref="double"/>.</exception>
+    /// <exception cref="ArgumentException">The specified column does not exist.</exception>
+    /// <remarks>忽略 Deleted 行，不改变源表的行状态。</remarks>
     public static double Sum(this DataTable sourceTable, string columnName)
     {
         ArgumentNullException.ThrowIfNull(sourceTable);
         ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
-        return sourceTable.AsEnumerable().Sum(dr => dr[columnName].ToDoubleOrDefault());
+
+        var column = sourceTable.Columns[columnName];
+        if (column is null)
+        {
+            throw new ArgumentException(null, nameof(columnName));
+        }
+
+        var sum = 0d;
+        for (var rowIndex = 0; rowIndex < sourceTable.Rows.Count; rowIndex++)
+        {
+            var row = sourceTable.Rows[rowIndex];
+            if (row.RowState == DataRowState.Deleted)
+            {
+                continue;
+            }
+
+            var value = row[column];
+            if (value is DBNull)
+            {
+                continue;
+            }
+
+            if (!value.TryToDouble(out var convertedValue))
+            {
+                throw new InvalidCastException(
+                    $"Value in column '{columnName}' at row {rowIndex} cannot be converted to Double.");
+            }
+
+            sum += convertedValue;
+        }
+
+        return sum;
     }
 
     /// <summary>
@@ -223,6 +183,7 @@ public static class DataTableExtensions
     /// <param name="dataTable1">The first <see cref="DataTable"/>.</param>
     /// <param name="dataTable2">The second <see cref="DataTable"/>.</param>
     /// <returns>A new <see cref="DataTable"/> that contains the combined rows of both tables.</returns>
+    /// <remarks>只合并当前行，忽略 Deleted 行。</remarks>
     /// <example>
     /// <code>
     /// DataTable table1 = GetDataTable1();
@@ -230,24 +191,46 @@ public static class DataTableExtensions
     /// DataTable combinedTable = table1.Combine(table2);
     /// </code>
     /// </example>
+    /// <exception cref="ArgumentException">The tables do not have matching column names and types.</exception>
     public static DataTable Combine(this DataTable dataTable1, DataTable dataTable2)
     {
-        DataTable newDataTable = dataTable1.Clone();
+        ArgumentNullException.ThrowIfNull(dataTable1);
+        ArgumentNullException.ThrowIfNull(dataTable2);
+        ValidateCompatibleTableSchema(dataTable1, dataTable2);
 
-        var obj = new object[newDataTable.Columns.Count];
-        for (var i = 0; i < dataTable1.Rows.Count; i++)
+        DataTable newDataTable = dataTable1.Clone();
+        foreach (var row in EnumerateCurrentRows(dataTable1))
         {
-            dataTable1.Rows[i].ItemArray.CopyTo(obj, 0);
-            _ = newDataTable.Rows.Add(obj);
+            newDataTable.Rows.Add(row.ItemArray);
         }
 
-        for (var i = 0; i < dataTable2.Rows.Count; i++)
+        foreach (var row in EnumerateCurrentRows(dataTable2))
         {
-            dataTable2.Rows[i].ItemArray.CopyTo(obj, 0);
-            _ = newDataTable.Rows.Add(obj);
+            newDataTable.Rows.Add(row.ItemArray);
         }
 
         return newDataTable;
+    }
+
+    private static void ValidateCompatibleTableSchema(DataTable dataTable1, DataTable dataTable2)
+    {
+        if (dataTable1.Columns.Count != dataTable2.Columns.Count)
+        {
+            throw new ArgumentException("The tables must have the same number of columns.", nameof(dataTable2));
+        }
+
+        for (var i = 0; i < dataTable1.Columns.Count; i++)
+        {
+            var leftColumn = dataTable1.Columns[i];
+            var rightColumn = dataTable2.Columns[i];
+            if (!string.Equals(leftColumn.ColumnName, rightColumn.ColumnName, StringComparison.Ordinal)
+                || leftColumn.DataType != rightColumn.DataType)
+            {
+                throw new ArgumentException(
+                    $"Column {i} must have the same name and data type in both tables.",
+                    nameof(dataTable2));
+            }
+        }
     }
 
     /// <summary>
@@ -255,6 +238,7 @@ public static class DataTableExtensions
     /// </summary>
     /// <param name="dataTable">The <see cref="DataTable"/> to check.</param>
     /// <param name="columnString">A comma-separated string of column names to check for.</param>
+    /// <remarks>优先匹配原始列名；未匹配时去除名称两端空白后再查找。</remarks>
     /// <returns><c>true</c> if the <see cref="DataTable"/> contains all specified columns; otherwise, <c>false</c>.</returns>
     /// <example>
     /// <code>
@@ -264,11 +248,14 @@ public static class DataTableExtensions
     /// </example>
     public static bool ContainAllColumns(this DataTable dataTable, string columnString)
     {
+        ArgumentNullException.ThrowIfNull(dataTable);
+        ArgumentNullException.ThrowIfNull(columnString);
+
         var array = columnString.Split(',');
         var flag = true;
         foreach (var item in array)
         {
-            if (!dataTable.Columns.Contains(item))
+            if (!dataTable.Columns.Contains(item) && !dataTable.Columns.Contains(item.Trim()))
             {
                 flag = false;
                 break;
@@ -302,32 +289,71 @@ public static class DataTableExtensions
     /// </code>
     /// </example>
     /// <exception cref="ArgumentException">Thrown when the specified columns are not found in the respective tables.</exception>
+    /// <remarks>忽略 Deleted 行。字符串键按序数、区分大小写比较，不受 DataTable.CaseSensitive 影响。</remarks>
     public static DataTable Join(this DataTable left, DataTable right, DataColumn[] leftCols, DataColumn[] rightCols,
         bool includeLeftJoin, bool includeRightJoin)
     {
-        ValidateJoinColumns(left, leftCols, nameof(leftCols), nameof(left));
-        ValidateJoinColumns(right, rightCols, nameof(rightCols), nameof(right));
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+        ArgumentNullException.ThrowIfNull(leftCols);
+        ArgumentNullException.ThrowIfNull(rightCols);
 
-        using DataSet ds = new();
-        ds.Tables.AddRange([left.Copy(), right.Copy()]);
-        var leftRelationCols = ResolveJoinColumns(ds.Tables[0], leftCols);
-        var rightRelationCols = ResolveJoinColumns(ds.Tables[1], rightCols);
-        var result = CreateJoinResultTable(left, right);
-
-        DataRelation leftRelation = new("rLeft", leftRelationCols, rightRelationCols, false);
-        ds.Relations.Add(leftRelation);
-
-        result.BeginLoadData();
-        LoadLeftJoinRows(result, ds.Tables[0], leftRelation, includeLeftJoin);
-
-        if (includeRightJoin)
+        if (leftCols.Length == 0)
         {
-            DataRelation rightRelation = new("rRight", rightRelationCols, leftRelationCols, false);
-            ds.Relations.Add(rightRelation);
-            LoadUnmatchedRightRows(result, ds.Tables[1], rightRelation);
+            throw new ArgumentException("At least one join column is required.", nameof(leftCols));
         }
 
-        result.EndLoadData();
+        if (leftCols.Length != rightCols.Length)
+        {
+            throw new ArgumentException("The left and right join column counts must match.", nameof(rightCols));
+        }
+
+        ValidateJoinColumns(left, leftCols, nameof(leftCols), nameof(left));
+        ValidateJoinColumns(right, rightCols, nameof(rightCols), nameof(right));
+        ValidateJoinColumnTypes(leftCols, rightCols);
+
+        var result = CreateJoinResultTable(left, right);
+        var rightLookup = BuildJoinLookup(right, rightCols);
+        HashSet<DataRow>? matchedRightRows = includeRightJoin ? new() : null;
+
+        result.BeginLoadData();
+        try
+        {
+            foreach (var leftRow in EnumerateCurrentRows(left))
+            {
+                var key = GetJoinKey(leftRow, leftCols);
+                if (key is not null && rightLookup.TryGetValue(key, out var rightRows))
+                {
+                    foreach (var rightRow in rightRows)
+                    {
+                        matchedRightRows?.Add(rightRow);
+                        LoadMatchedJoinRow(result, leftRow, rightRow);
+                    }
+
+                    continue;
+                }
+
+                if (includeLeftJoin)
+                {
+                    LoadUnmatchedLeftRow(result, leftRow);
+                }
+            }
+
+            if (matchedRightRows is not null)
+            {
+                foreach (var rightRow in EnumerateCurrentRows(right))
+                {
+                    if (!matchedRightRows.Contains(rightRow))
+                    {
+                        LoadUnmatchedRightRow(result, rightRow);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            result.EndLoadData();
+        }
 
         return result;
     }
@@ -340,22 +366,69 @@ public static class DataTableExtensions
     {
         foreach (var column in columns)
         {
-            if (!table.ContainAllColumns(column.ColumnName))
+            // 单个列名直接查集合：ContainAllColumns 会按逗号拆分，列名本身带逗号时会被误判为不存在
+            if (!table.Columns.Contains(column.ColumnName))
             {
                 throw new ArgumentException($"{columnsParameterName} have columns not in {tableParameterName}");
             }
         }
     }
 
-    private static DataColumn[] ResolveJoinColumns(DataTable table, DataColumn[] sourceColumns)
+    // 键值按 object.Equals 比较：Int32 的 1 与 Int64 的 1 不相等，类型不一致会静默得到零匹配，所以提前报错。
+    // object 列可能装着任意类型，不做限制。
+    private static void ValidateJoinColumnTypes(DataColumn[] leftCols, DataColumn[] rightCols)
     {
-        var result = new DataColumn[sourceColumns.Length];
-        for (var i = 0; i < sourceColumns.Length; i++)
+        for (var i = 0; i < leftCols.Length; i++)
         {
-            result[i] = table.Columns[sourceColumns[i].ColumnName]!;
+            var leftType = leftCols[i].DataType;
+            var rightType = rightCols[i].DataType;
+            if (leftType != rightType && leftType != typeof(object) && rightType != typeof(object))
+            {
+                throw new ArgumentException(
+                    $"Join columns '{leftCols[i].ColumnName}' ({leftType.Name}) and '{rightCols[i].ColumnName}' ({rightType.Name}) have different data types. Convert one side before joining.",
+                    nameof(rightCols));
+            }
+        }
+    }
+
+    private static Dictionary<object?[], List<DataRow>> BuildJoinLookup(DataTable table, DataColumn[] columns)
+    {
+        var lookup = new Dictionary<object?[], List<DataRow>>(ColumnValueArrayComparer.Instance);
+        foreach (var row in EnumerateCurrentRows(table))
+        {
+            var key = GetJoinKey(row, columns);
+            if (key is null)
+            {
+                continue;
+            }
+
+            if (!lookup.TryGetValue(key, out var rows))
+            {
+                rows = [];
+                lookup.Add(key, rows);
+            }
+
+            rows.Add(row);
         }
 
-        return result;
+        return lookup;
+    }
+
+    private static object?[]? GetJoinKey(DataRow row, DataColumn[] columns)
+    {
+        var key = new object?[columns.Length];
+        for (var i = 0; i < columns.Length; i++)
+        {
+            var value = row[columns[i].ColumnName];
+            if (value is DBNull)
+            {
+                return null;
+            }
+
+            key[i] = value;
+        }
+
+        return key;
     }
 
     private static DataTable CreateJoinResultTable(DataTable left, DataTable right)
@@ -380,363 +453,35 @@ public static class DataTableExtensions
         return result;
     }
 
-    private static void LoadLeftJoinRows(
-        DataTable result,
-        DataTable left,
-        DataRelation relation,
-        bool includeUnmatchedRows)
-    {
-        foreach (DataRow leftRow in left.Rows)
-        {
-            var rightRows = leftRow.GetChildRows(relation);
-            if (rightRows.Length == 0)
-            {
-                if (includeUnmatchedRows)
-                {
-                    LoadUnmatchedLeftRow(result, leftRow);
-                }
-
-                continue;
-            }
-
-            foreach (var rightRow in rightRows)
-            {
-                LoadMatchedJoinRow(result, leftRow, rightRow);
-            }
-        }
-    }
-
     private static void LoadMatchedJoinRow(DataTable result, DataRow leftRow, DataRow rightRow)
     {
-        var leftValues = leftRow.ItemArray;
-        var rightValues = rightRow.ItemArray;
-        var joinedValues = new object[leftValues.Length + rightValues.Length];
-        Array.Copy(leftValues, 0, joinedValues, 0, leftValues.Length);
-        Array.Copy(rightValues, 0, joinedValues, leftValues.Length, rightValues.Length);
+        var joinedValues = new object[result.Columns.Count];
+        CopyRowValues(leftRow, joinedValues, 0);
+        CopyRowValues(rightRow, joinedValues, leftRow.Table.Columns.Count);
         result.LoadDataRow(joinedValues, true);
     }
 
     private static void LoadUnmatchedLeftRow(DataTable result, DataRow leftRow)
     {
-        var leftValues = leftRow.ItemArray;
         var joinedValues = new object[result.Columns.Count];
-        Array.Copy(leftValues, 0, joinedValues, 0, leftValues.Length);
+        CopyRowValues(leftRow, joinedValues, 0);
         result.LoadDataRow(joinedValues, true);
     }
 
-    private static void LoadUnmatchedRightRows(DataTable result, DataTable right, DataRelation relation)
+    private static void LoadUnmatchedRightRow(DataTable result, DataRow rightRow)
     {
-        foreach (DataRow rightRow in right.Rows)
-        {
-            if (rightRow.GetChildRows(relation).Length != 0)
-            {
-                continue;
-            }
-
-            var rightValues = rightRow.ItemArray;
-            var joinedValues = new object[result.Columns.Count];
-            Array.Copy(rightValues, 0, joinedValues, joinedValues.Length - rightValues.Length, rightValues.Length);
-            result.LoadDataRow(joinedValues, true);
-        }
+        var joinedValues = new object[result.Columns.Count];
+        CopyRowValues(rightRow, joinedValues, result.Columns.Count - rightRow.Table.Columns.Count);
+        result.LoadDataRow(joinedValues, true);
     }
 
-    /// <summary>
-    /// Converts rows to columns in the <see cref="DataTable"/>.
-    /// </summary>
-    /// <param name="source">The source <see cref="DataTable"/>.</param>
-    /// <param name="groupColumns">The columns to group by.</param>
-    /// <param name="captionColumns">The columns to use as new column names.</param>
-    /// <param name="valueColumn">The column containing the values.</param>
-    /// <returns>A new <see cref="DataTable"/> with rows converted to columns.</returns>
-    public static DataTable TableRowTurnToColumn(this DataTable source, DataColumn[] groupColumns,
-        DataColumn[] captionColumns, DataColumn valueColumn)
+    private static void CopyRowValues(DataRow row, object[] target, int targetOffset)
     {
-        ArgumentNullException.ThrowIfNull(source, nameof(source));
-        ArgumentNullException.ThrowIfNull(groupColumns, nameof(groupColumns));
-        ArgumentNullException.ThrowIfNull(captionColumns, nameof(captionColumns));
-        ArgumentNullException.ThrowIfNull(valueColumn, nameof(valueColumn));
-
-        ValidatePivotColumns(source, groupColumns, captionColumns, valueColumn);
-        var resultTable = CreatePivotResultTable(source, groupColumns);
-
-        // 如果源表没有数据，直接返回只包含列定义的空表
-        if (source.Rows.Count == 0)
+        for (var i = 0; i < row.Table.Columns.Count; i++)
         {
-            return resultTable;
-        }
-
-        AddPivotCaptionColumns(source, resultTable, captionColumns);
-
-        // 使用字典存储分组键与其对应的数据行
-        var groupedRows = new Dictionary<object?[], DataRow>(ColumnValueArrayComparer.Instance);
-
-        // 分组处理数据
-        foreach (DataRow sourceRow in source.Rows)
-        {
-            var resultRow = GetOrCreatePivotRow(sourceRow, resultTable, groupedRows, groupColumns);
-            AccumulatePivotValue(sourceRow, resultRow, resultTable, captionColumns, valueColumn);
-        }
-
-        return resultTable;
-    }
-
-    private static void ValidatePivotColumns(
-        DataTable source,
-        DataColumn[] groupColumns,
-        DataColumn[] captionColumns,
-        DataColumn valueColumn)
-    {
-        foreach (var column in groupColumns.Concat(captionColumns).Append(valueColumn))
-        {
-            if (!source.Columns.Contains(column.ColumnName))
-            {
-                throw new ArgumentException($"列 '{column.ColumnName}' 不存在于源数据表中");
-            }
+            target[targetOffset + i] = row[i];
         }
     }
-
-    private static DataTable CreatePivotResultTable(DataTable source, DataColumn[] groupColumns)
-    {
-        var resultTable = new DataTable();
-        foreach (var groupColumn in groupColumns)
-        {
-            var sourceColumn = source.Columns[groupColumn.ColumnName];
-            ArgumentNullException.ThrowIfNull(sourceColumn);
-            resultTable.Columns.Add(sourceColumn.ColumnName, sourceColumn.DataType);
-        }
-
-        return resultTable;
-    }
-
-    private static void AddPivotCaptionColumns(
-        DataTable source,
-        DataTable resultTable,
-        DataColumn[] captionColumns)
-    {
-        var captionValuesByName = GetPivotCaptionValues(source, captionColumns);
-        foreach (var captionName in captionValuesByName.Keys)
-        {
-            AddPivotCaptionColumn(resultTable, captionName);
-        }
-    }
-
-    private static Dictionary<string, object?[]> GetPivotCaptionValues(
-        DataTable source,
-        DataColumn[] captionColumns)
-    {
-        var captionValuesByName = new Dictionary<string, object?[]>(StringComparer.OrdinalIgnoreCase);
-        foreach (DataRow row in source.Rows)
-        {
-            var captionValues = GetColumnValues(row, captionColumns);
-            var captionName = FormatCaptionValue(captionValues);
-
-            if (!captionValuesByName.TryGetValue(captionName, out var existingCaptionValues))
-            {
-                captionValuesByName.Add(captionName, captionValues);
-                continue;
-            }
-
-            if (!ColumnValueArrayComparer.Instance.Equals(existingCaptionValues, captionValues))
-            {
-                throw new DuplicateNameException(captionName);
-            }
-        }
-
-        return captionValuesByName;
-    }
-
-    private static void AddPivotCaptionColumn(DataTable resultTable, string captionName)
-    {
-        if (string.IsNullOrEmpty(captionName))
-        {
-            return;
-        }
-
-        if (resultTable.Columns.Contains(captionName))
-        {
-            throw new DuplicateNameException(captionName);
-        }
-
-        var newColumn = resultTable.Columns.Add(captionName, typeof(decimal));
-        newColumn.AllowDBNull = true;
-    }
-
-    private static DataRow GetOrCreatePivotRow(
-        DataRow sourceRow,
-        DataTable resultTable,
-        Dictionary<object?[], DataRow> groupedRows,
-        DataColumn[] groupColumns)
-    {
-        var groupKey = GetColumnValues(sourceRow, groupColumns);
-        if (groupedRows.TryGetValue(groupKey, out var resultRow))
-        {
-            return resultRow;
-        }
-
-        resultRow = resultTable.NewRow();
-        foreach (var groupColumn in groupColumns)
-        {
-            resultRow[groupColumn.ColumnName] = sourceRow[groupColumn.ColumnName];
-        }
-
-        resultTable.Rows.Add(resultRow);
-        groupedRows.Add(groupKey, resultRow);
-
-        return resultRow;
-    }
-
-    private static void AccumulatePivotValue(
-        DataRow sourceRow,
-        DataRow resultRow,
-        DataTable resultTable,
-        DataColumn[] captionColumns,
-        DataColumn valueColumn)
-    {
-        var captionName = FormatCaptionValue(GetColumnValues(sourceRow, captionColumns));
-        var cellValue = sourceRow[valueColumn.ColumnName];
-        if (!resultTable.Columns.Contains(captionName) || cellValue is DBNull)
-        {
-            return;
-        }
-
-        var currentValue = resultRow[captionName] is DBNull
-            ? 0
-            : resultRow[captionName].ToDecimal();
-        resultRow[captionName] = currentValue + cellValue.ToDecimal();
-    }
-
-    private static object?[] GetColumnValues(DataRow row, DataColumn[] columns)
-    {
-        var values = new object?[columns.Length];
-        for (var i = 0; i < columns.Length; i++)
-        {
-            var value = row[columns[i].ColumnName];
-            values[i] = value is DBNull ? null : value;
-        }
-
-        return values;
-    }
-
-    // 格式化列标题值
-    private static string FormatCaptionValue(object?[] captionValues)
-    {
-        var captionParts = new List<string>();
-        foreach (var value in captionValues)
-        {
-            // 确保null和DBNull值也能生成有效的列名
-            var stringValue = value?.ToString() ?? "NULL";
-
-            // 替换可能导致列名无效的字符
-            stringValue = SanitizeColumnName(stringValue);
-            captionParts.Add(stringValue);
-        }
-
-        return string.Join("_", captionParts);
-    }
-
-    // 净化列名，替换无效字符
-    private static string SanitizeColumnName(string columnName)
-    {
-        // 替换常见的无效列名字符
-        return columnName
-            .Replace("/", "_")
-            .Replace("\\", "_")
-            .Replace(":", "_")
-            .Replace("*", "_")
-            .Replace("?", "_")
-            .Replace("\"", "_")
-            .Replace("<", "_")
-            .Replace(">", "_")
-            .Replace("|", "_")
-            .Replace(" ", "_");
-    }
-
-    private sealed class ColumnValueArrayComparer : IEqualityComparer<object?[]>
-    {
-        public static ColumnValueArrayComparer Instance { get; } = new();
-
-        public bool Equals(object?[]? x, object?[]? y)
-        {
-            if (ReferenceEquals(x, y))
-            {
-                return true;
-            }
-
-            if (x is null || y is null || x.Length != y.Length)
-            {
-                return false;
-            }
-
-            for (var i = 0; i < x.Length; i++)
-            {
-                if (!StructuralComparisons.StructuralEqualityComparer.Equals(x[i], y[i]))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        public int GetHashCode(object?[] obj)
-        {
-            unchecked
-            {
-                var hashCode = 17;
-                foreach (var value in obj)
-                {
-                    hashCode = (hashCode * 31) + (value is null
-                        ? 0
-                        : StructuralComparisons.StructuralEqualityComparer.GetHashCode(value));
-                }
-
-                return hashCode;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Paginates the <see cref="DataTable"/>.
-    /// </summary>
-    /// <param name="dt">The <see cref="DataTable"/> to paginate.</param>
-    /// <param name="pageIndex">The page index (1-based).</param>
-    /// <param name="pageSize">The number of rows per page.</param>
-    /// <returns>A new <see cref="DataTable"/> containing the paginated rows.</returns>
-    public static DataTable? Paging(this DataTable? dt, int pageIndex, int pageSize)
-    {
-        if (dt.IsNull())
-        {
-            return null;
-        }
-        if (dt.Rows.Count == 0 || pageIndex <= 0 || pageSize <= 0)
-        {
-            return dt.Clone();
-        }
-        DataTable result = dt.Clone();
-        IEnumerable<DataRow> rows = dt.AsEnumerable().Skip((pageIndex - 1) * pageSize).Take(pageSize);
-        foreach (DataRow item in rows)
-        {
-            result.ImportRow(item);
-        }
-        return result;
-    }
-
-#if !NETFRAMEWORK || NET462_OR_GREATER
-    /// <summary>
-    /// Converts the current <see cref="DataTable"/> to a JSON string.
-    /// </summary>
-    /// <param name="dataTable">The <see cref="DataTable"/> to convert.</param>
-    /// <returns>A JSON string representing the <see cref="DataTable"/>.</returns>
-    public static string ToJsonString(this DataTable? dataTable)
-    {
-        var options = new JsonSerializerOptions
-        {
-            Converters = { new DataTableJsonConverter(), new DateTimeConverter() }
-        };
-
-        return dataTable.ToJsonString(options);
-    }
-#endif
 
     /// <summary>
     /// Converts the current <see cref="DataTable"/> to a <see cref="List{T}"/> using a caller-provided mapper.
@@ -771,7 +516,7 @@ public static class DataTableExtensions
         }
 
         var result = new List<T>(dataTable.Rows.Count);
-        foreach (DataRow row in dataTable.Rows)
+        foreach (var row in EnumerateCurrentRows(dataTable))
         {
             result.Add(map(row));
         }
@@ -821,7 +566,8 @@ public static class DataTableExtensions
 
             if (!Helper.TypeConverter.TryConvert(rawValue, typeof(TValue), out var convertedValue))
             {
-                return;
+                throw new InvalidOperationException(
+                    $"Value of type '{rawValue.GetType().FullName}' cannot be converted to '{typeof(TValue).FullName}'.");
             }
 
             if (convertedValue is null)
@@ -905,7 +651,7 @@ public static class DataTableExtensions
         }
 
         var result = new List<T>(dataTable.Rows.Count);
-        foreach (DataRow row in dataTable.Rows)
+        foreach (var row in EnumerateCurrentRows(dataTable))
         {
             var item = factory();
             foreach (var mapping in columnMappings)
@@ -920,108 +666,16 @@ public static class DataTableExtensions
         return result;
     }
 
-    /// <summary>
-    /// Converts the current <see cref="DataTable"/> to a <see cref="List{T}"/> with advanced performance optimizations.
-    /// Uses caching to minimize reflection overhead and supports parallel processing for large datasets.
-    /// </summary>
-    /// <typeparam name="T">The type of elements to convert to.</typeparam>
-    /// <param name="dataTable">The current <see cref="DataTable"/>.</param>
-    /// <param name="parallelProcessingThreshold">The minimum number of rows to enable parallel processing (default: 1000).</param>
-    /// <returns>A <see cref="List{T}"/> representing the rows.</returns>
-    /// <example>
-    /// <code>
-    /// DataTable table = GetDataTable();
-    /// List&lt;MyClass&gt; list = table.ToList&lt;MyClass&gt;(500); // Enable parallel processing for 500+ rows
-    /// </code>
-    /// </example>
-#if NET5_0_OR_GREATER
-    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("This method uses reflection to map properties. Prefer the mapper overload ToList<T>(DataTable?, Func<DataRow, T>) for AOT/trimming scenarios.")]
-#endif
-    [Obsolete("This overload uses reflection and is not AOT-friendly. Use an explicit mapper or factory overload, or add Linger.Reflection and keep using ToList<T>() after upgrading to 2.0.0. This API will be removed from Linger.Utils in 2.0.0.")]
-    public static List<T>? ToList<T>(this DataTable? dataTable, int parallelProcessingThreshold = 1000) where T : class, new()
+    private static IEnumerable<DataRow> EnumerateCurrentRows(DataTable table)
     {
-        if (dataTable?.Rows.Count == 0)
+        // 保留待提交的删除记录，只在读取当前值的运算中排除它们。
+        foreach (DataRow row in table.Rows)
         {
-            return [];
-        }
-
-        if (dataTable is null)
-        {
-            return null;
-        }
-
-        var result = new List<T>(dataTable.Rows.Count);
-
-        // Get cached property mapping for the type
-        var propertyMap = GetCachedPropertyMapping<T>();
-
-        // Build column to property mappings
-        var columnMappings = new Dictionary<int, PropertyInfo>();
-        for (var i = 0; i < dataTable.Columns.Count; i++)
-        {
-            if (propertyMap.TryGetValue(dataTable.Columns[i].ColumnName, out var property))
+            if (row.RowState != DataRowState.Deleted)
             {
-                columnMappings[i] = property;
+                yield return row;
             }
         }
-
-        if (columnMappings.Count == 0)
-        {
-            //Logger?.LogWarning("未找到任何列名与类型 {Type} 的属性匹配", typeof(T).Name);
-            return result;
-        }
-
-        // 判断是否使用并行处理
-        var useParallel = dataTable.Rows.Count > parallelProcessingThreshold;
-
-        static T MapRow(DataRow row, IReadOnlyDictionary<int, PropertyInfo> mappings)
-        {
-            var item = new T();
-            foreach (var mapping in mappings)
-            {
-                var value = row[mapping.Key];
-                if (value is not DBNull)
-                {
-                    SetProperty(item, mapping.Value, value);
-                }
-            }
-
-            return item;
-        }
-
-        if (useParallel)
-        {
-            //Logger?.LogDebug("使用并行处理转换 {Count} 行数据为对象列表", dataTable.Rows.Count);
-
-            var items = new T[dataTable.Rows.Count];
-
-            Parallel.For(0, dataTable.Rows.Count, i =>
-            {
-                items[i] = MapRow(dataTable.Rows[i], columnMappings);
-            });
-
-            result.AddRange(items);
-        }
-        else
-        {
-            foreach (DataRow row in dataTable.Rows)
-            {
-                result.Add(MapRow(row, columnMappings));
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Gets cached property mapping for the specified type to minimize reflection overhead.
-    /// Only includes properties that have public setters.
-    /// </summary>
-    /// <typeparam name="T">The type to get property mapping for.</typeparam>
-    /// <returns>A dictionary mapping property names to PropertyInfo objects.</returns>
-    private static IReadOnlyDictionary<string, PropertyInfo> GetCachedPropertyMapping<T>() where T : class
-    {
-        return PropertyMetadataCache.GetPropertyMap(typeof(T), ignoreCase: true, writableOnly: true);
     }
 
     private static bool IsNullableOrReferenceType(Type type)
@@ -1029,46 +683,4 @@ public static class DataTableExtensions
         return !type.IsValueType || Nullable.GetUnderlyingType(type) is not null;
     }
 
-    /// <summary>
-    /// 动态为属性赋值。类型不兼容、格式不匹配、只读属性或向不可空值类型赋 null 时，直接抛出异常。
-    /// </summary>
-    /// <exception cref="ArgumentNullException">当 property 为 null 时抛出</exception>
-    /// <exception cref="InvalidOperationException">当属性不可写时抛出</exception>
-    /// <exception cref="InvalidCastException">当类型转换或赋值失败时抛出</exception>
-    private static void SetProperty<T>(this T obj, PropertyInfo property, object? value) where T : class
-    {
-        ArgumentNullException.ThrowIfNull(property);
-
-        if (!property.CanWrite)
-        {
-            throw new InvalidOperationException($"属性 {property.Name} 是只读的，无法赋值。");
-        }
-
-        if (value is null || value is DBNull)
-        {
-            if (property.PropertyType.IsValueType && Nullable.GetUnderlyingType(property.PropertyType) is null)
-            {
-                throw new InvalidCastException($"无法将 null 赋值给不可空的值类型属性: '{property.DeclaringType?.Name}.{property.Name}'。");
-            }
-
-            property.SetValue(obj, null);
-            return;
-        }
-
-#pragma warning disable CS0618 // Preserve legacy custom TypeConverter behavior until this API is removed in 2.0.
-        if (!Helper.TypeConverter.TryConvertTo(value, property.PropertyType, out var convertedValue))
-#pragma warning restore CS0618
-        {
-            throw new InvalidCastException(
-                $"[核心转换失败] 无法将输入值 '{value}' (类型: {value.GetType().Name}) 转换为属性 '{property.Name}' 所需的目标类型 {property.PropertyType.Name}。 " +
-                $"当前系统的运行时 Culture 是: '{CultureInfo.CurrentCulture.Name}'。");
-        }
-
-        if (convertedValue is null && property.PropertyType.IsValueType && Nullable.GetUnderlyingType(property.PropertyType) is null)
-        {
-            throw new InvalidCastException($"转换器发生异常：无法将转换后的 null 赋值给不可空值类型 '{property.Name}'。");
-        }
-
-        property.SetValue(obj, convertedValue);
-    }
 }

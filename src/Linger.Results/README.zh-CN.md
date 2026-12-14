@@ -2,7 +2,7 @@
 
 Linger.Results 是一个现代化的操作结果处理库，采用函数式风格设计，帮助开发者更优雅地处理各种操作结果。通过使用 Result 模式而非异常机制，可以实现更可控、可预测的错误处理流程。
 
-> 计划从 1.6 升级到 2.0？请参阅 [Linger 2.0 迁移准备](https://github.com/Linger06/Linger/blob/v1.6.0/src/Linger/MIGRATION.zh-CN.md)。
+> 从 1.x 升级？请参阅 [2.0 迁移指南](https://github.com/Linger06/Linger/blob/v2.0.0/src/Linger/MIGRATION.zh-CN.md)。
 
 ## 特点
 
@@ -120,81 +120,35 @@ var finalResult = GetUser(123)
 
 ### 异步支持
 
-所有异步扩展方法都需要 `CancellationToken` 参数以支持取消操作：
+`MapAsync` 和 `BindAsync` 同时支持 `Result<T>` 与 `Task<Result<T>>`，因此可以直接组合异步结果。`CancellationToken` 会传递给映射或绑定委托：
 
 ```csharp
-// 带 CancellationToken 的异步操作
-var result = await GetUserAsync(123)
-    .MapAsync(async (user, token) => await GetUserPreferencesAsync(user, token), cancellationToken)
-    .BindAsync(async (prefs, token) => await UpdatePreferencesAsync(prefs, token), cancellationToken);
-```
-
-### 支持 CancellationToken 的异步操作
-
-```csharp
-// 所有异步扩展方法都支持 CancellationToken 以实现可取消操作
 public async Task<Result<OrderSummary>> ProcessOrderAsync(int orderId, CancellationToken cancellationToken)
 {
-    return await GetOrderAsync(orderId)
-        // MapAsync 支持 CancellationToken
-        .MapAsync(async (order, token) => 
-        {
-            // 执行支持取消的异步转换
-            return await CalculateTotalAsync(order, token);
-        }, cancellationToken)
-        
-        // BindAsync 支持 CancellationToken
-        .BindAsync(async (total, token) => 
-        {
-            // 链接另一个返回 Result 的异步操作
-            return await ValidatePaymentAsync(total, token);
-        }, cancellationToken)
-        
-        // EnsureAsync 支持 CancellationToken
-        .EnsureAsync(
-            async (payment, token) => await CheckInventoryAsync(payment, token),
-            new Error("Inventory", "库存不足"),
+    return await GetOrderAsync(orderId, cancellationToken)
+        .MapAsync(
+            (order, token) => CalculateTotalAsync(order, token),
             cancellationToken)
-        
-        // MatchAsync 支持 CancellationToken
-        .MatchAsync(
-            async (payment, token) => 
-            {
-                await SendConfirmationEmailAsync(payment, token);
-                return Result<OrderSummary>.Success(new OrderSummary(payment));
-            },
-            async (errors, token) => 
-            {
-                await LogErrorsAsync(errors, token);
-                return Result<OrderSummary>.Failure(errors);
-            },
+        .BindAsync(
+            (total, token) => ValidatePaymentAsync(total, token),
             cancellationToken);
 }
+```
 
-// 示例：与 HttpClient 或数据库操作一起使用
-public async Task<Result<User>> UpdateUserWithCancellationAsync(
-    User user, 
-    CancellationToken cancellationToken)
-{
-    return await ValidateUser(user)
-        .MapAsync(async (validUser, token) => 
-        {
-            // 支持取消的数据库操作
-            await _dbContext.Users.AddAsync(validUser, token);
-            await _dbContext.SaveChangesAsync(token);
-            return validUser;
-        }, cancellationToken)
-        .EnsureAsync(
-            async (savedUser, token) => 
-            {
-                // 验证保存操作
-                var exists = await _dbContext.Users
-                    .AnyAsync(u => u.Id == savedUser.Id, token);
-                return exists;
-            },
-            new Error("Database", "用户保存验证失败"),
-            cancellationToken);
-}
+上游异步方法仍应显式接收同一个 `CancellationToken`，Task 扩展只负责等待结果和继续组合。
+
+`MatchAsync` 用于异步处理成功或失败分支，`EnsureAsync` 用于异步验证成功值：
+
+```csharp
+await result.MatchAsync(
+    (order, token) => PublishOrderAsync(order, token),
+    (errors, token) => LogErrorsAsync(errors, token),
+    cancellationToken);
+
+Result<User> activeUser = await userResult.EnsureAsync(
+    (user, token) => IsActiveAsync(user, token),
+    new Error("User.Inactive", "用户未激活"),
+    cancellationToken);
 ```
 
 ### 使用 Result.Create 进行条件判断
@@ -223,9 +177,9 @@ public Result<string> ValidateAndReturnPassword(string password)
 }
 ```
 
-## 隐式转换和优雅语法
+## 隐式转换
 
-Linger.Results 提供了强大的隐式转换功能，让您的代码更加简洁优雅。支持以下三种隐式转换：
+Linger.Results 支持 `Result` 与 `Result<T>` 之间的转换。值到 `Result<T>` 的隐式转换仍为迁移保留，但已标记为过时；新代码请使用显式工厂方法。
 
 ### 1. 从 Result 到 Result&lt;T&gt; 的隐式转换
 
@@ -281,36 +235,33 @@ public Result ProcessUser(int userId)
 }
 ```
 
-### 3. 从 T 到 Result&lt;T&gt; 的隐式转换
+### 3. 已过时：从 T 到 Result&lt;T&gt; 的隐式转换
 
 ```csharp
 public Result<User> GetDefaultUser()
 {
     var defaultUser = new User { Name = "默认用户", Email = "default@example.com" };
     
-    // 对象自动转换为成功的 Result<User>
-    return defaultUser;
+    return Result<User>.Success(defaultUser);
 }
 
 public Result<string> GetConfigValue(string key)
 {
     string value = _configuration[key];
     
-    // 如果值为 null，自动创建失败结果
-    // 如果值不为 null，自动创建成功结果
-    return value; // 等价于 Result<string>.Create(value)
+    return Result<string>.Create(value);
 }
 ```
 
 ### 链式转换示例
 
 ```csharp
-// 演示不同的返回方式都能隐式转换为 Result<User>
+// Result 类型之间的转换仍受支持。
 private Result<User> GetUserById(int id)
 {
     return id switch
     {
-        1 => _testUser,                     // User → Result<User>
+        1 => Result<User>.Success(_testUser),
         0 => Result.Success(),              // Result → Result<User>  
         _ => Result.Failure("User not found") // Result → Result<User>
     };
@@ -328,9 +279,11 @@ private Result ProcessUserData(Result<User> userResult)
 
 ⚠️ **重要提示**：
 - `Result<T>` → `Result` 转换会**丢失值信息**，因为非泛型Result不保存具体值
+- `Result` 与 `Result<T>` 之间转换时会保留原始 `Status` 和错误信息，例如 `NotFound` 不会变成 `Error`
 - `T` → `Result<T>` 转换中，如果值为 `null` 会自动创建失败结果
 - 失败的 `Result<T>` 访问 `.Value` 属性会抛出 `InvalidOperationException`
 - 建议使用 `.ValueOrDefault` 或 `.TryGetValue()` 进行安全的值访问
+- 结果对象在创建时会复制错误集合；之后修改原集合不会改变结果
 
 ```csharp
 // 正确的用法示例
@@ -349,15 +302,20 @@ var safeUser = userResult.ValueOrDefault;
 var user = userResult.Value; // 可能抛出 InvalidOperationException
 ```
 
-### 错误处理
+### 异常边界
 
 ```csharp
-// 使用 Try 方法捕获异常并转换为结果
-var result = ResultExtensions.Try(
-    () => SomeOperationThatMightThrow(),
-    ex => ex.ToError()
-);
+try
+{
+    return Result.Success(int.Parse(value));
+}
+catch (FormatException ex)
+{
+    return Result<int>.Failure(new Error("Value.Invalid", ex.Message));
+}
 ```
+
+只捕获可以转换为领域错误的明确异常。未预期异常和取消异常应继续向上传播。
 
 ## 高级用法
 
@@ -470,11 +428,9 @@ public Result<User> GetUser(int id, string token)
    - 定义领域特定的错误常量
    - 使用结构化的错误代码（如 "Category.SubCategory.Error"）
 
-4. **利用隐式转换简化代码**：
-   - 在返回 `Result<T>` 的方法中，可以直接返回 `Result.Failure()` 或 `Result.NotFound()`
-   - 可以直接返回对象实例，会自动转换为成功的 `Result<T>`
-   - 注意 `null` 值会自动转换为失败结果
-   - 这样可以让代码更简洁优雅，同时保持类型安全
+4. **显式创建值结果**：
+   - 已有非空值使用 `Result<T>.Success(value)`
+   - 需要将 null 转为失败结果时使用 `Result<T>.Create(value)`
 
 5. **正确使用 Value 属性**：
    - 始终在访问 `.Value` 前检查 `.IsSuccess`
@@ -483,7 +439,7 @@ public Result<User> GetUser(int id, string token)
 
 6. **利用链式操作**：
    - 使用函数式方法组合而非传统的条件语句
-   - Map、Bind、Tap等方法可以极大提高代码可读性
+   - Map、Bind、Ensure 等方法可以提高代码可读性
 
 7. **对于Web API**：
    - 结合 [Linger.Results.AspNetCore](../Linger.Results.AspNetCore/README.zh-CN.md) 包转换为HTTP响应
@@ -491,8 +447,7 @@ public Result<User> GetUser(int id, string token)
 
 8. **隐式转换最佳实践**：
    - 了解转换过程中的信息丢失（如 `Result<T>` → `Result` 会丢失值）
-   - 合理利用对象到结果的自动转换简化代码
-   - 注意 `null` 检查，避免意外的失败结果
+   - 值到 `Result<T>` 的隐式转换已过时，新代码应使用显式工厂
 
 ## 和异常处理对比
 
@@ -508,23 +463,25 @@ public Result<User> GetUser(int id, string token)
 
 MIT
 
-## 从 ExecuteResult 迁移
+## 从 1.x 结果类型迁移
 
-> ⚠️ **注意**: `ExecuteResult`、`ExecuteResult<T>` 和 `ErrorObj` 已被标记为过时，将在未来版本中删除。请迁移到 `Result` 和 `Result<T>`。
+`ExecuteResult`、`ExecuteResult<T>` 和 `ErrorObj` 已在 2.0 中删除。请改用
+`Result`、`Result<T>` 和 `Error`。
 
 ```csharp
-// 旧代码（已过时）
-var result = new ExecuteResult(true, "Success");
-var resultWithValue = new ExecuteResult<User>(user);
-
-// 新代码（推荐）
 var result = Result.Success();
 var resultWithValue = Result.Success(user);
 
-// 访问错误
-// 旧: result.Message
-// 新: result.FirstError.Message 或 result.Errors
+var message = result.FirstError.Message;
+var errors = result.Errors;
 ```
+
+### 2.0 API 变更
+
+- `Result` 和 `Result<T>` 现为 sealed 类型，领域扩展请使用组合方式。
+- `Errors` 公开类型改为 `IReadOnlyList<Error>`，明确表示结果集合稳定且只读。
+- `Failure(IEnumerable<Error>)` 和 `NotFound(IEnumerable<Error>)` 继续保留以兼容现有调用方；需要简洁调用时可以使用 `params Error[]` 重载。
+- `TValue` 到 `Result<TValue>` 的隐式转换已标记为过时，请显式使用 `Result<TValue>.Create(value)` 或 `Result<TValue>.Success(value)`。
 
 ### FirstError 属性
 

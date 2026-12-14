@@ -1,20 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net9.0;net8.0;net472;</TargetFrameworks>
-    <Version>1.6.4</Version>
+    <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;net472;</TargetFrameworks>
+    <Description>Dapper and Dapper.Contrib helpers for parameterized queries, multiple result sets and data mapping in .NET.</Description>
 </PropertyGroup>
 
   <ItemGroup>
 </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Dapper" Version="2.1.79" />
+    <PackageReference Include="Dapper" Version="2.1.89" />
     <PackageReference Include="Dapper.Contrib" Version="2.0.78" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.301" />
   </ItemGroup>
 
 </Project>

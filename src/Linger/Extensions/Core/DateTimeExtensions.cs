@@ -61,13 +61,13 @@ public static class DateTimeExtensions
     /// Gets the difference between two dates in the specified time unit.
     /// </summary>
     /// <param name="dateTime1">The first date.</param>
-    /// <param name="dateTime2">The second date. Uses current time if null.</param>
+    /// <param name="dateTime2">The second date. If null, uses UTC time for a UTC first date, or local time otherwise.</param>
     /// <param name="unit">The time unit to express the difference in.</param>
     /// <param name="abs">If <c>true</c>, returns the absolute value of the difference.</param>
     /// <returns>The difference between the dates in the specified unit.</returns>
     public static double GetDateDifference(this DateTime dateTime1, DateTime? dateTime2, TimeUnit unit, bool abs = false)
     {
-        var date2 = dateTime2 ?? DateTime.Now;
+        var date2 = dateTime2 ?? (dateTime1.Kind == DateTimeKind.Utc ? DateTime.UtcNow : DateTime.Now);
         var dateDiff = unit switch
         {
             TimeUnit.Days => (dateTime1 - date2).TotalDays,
@@ -75,14 +75,40 @@ public static class DateTimeExtensions
             TimeUnit.Minutes => (dateTime1 - date2).TotalMinutes,
             TimeUnit.Seconds => (dateTime1 - date2).TotalSeconds,
             TimeUnit.Milliseconds => (dateTime1 - date2).TotalMilliseconds,
-            TimeUnit.Months => (dateTime1.Year - date2.Year) * 12 + dateTime1.Month - date2.Month +
-                             (dateTime1.Day >= date2.Day ? 0 : -1),
-            TimeUnit.Years => dateTime1.Year - date2.Year +
-                            ((dateTime1.Month > date2.Month ||
-                             (dateTime1.Month == date2.Month && dateTime1.Day >= date2.Day)) ? 0 : -1),
+            TimeUnit.Months => GetCompleteMonthDifference(dateTime1, date2),
+            TimeUnit.Years => GetCompleteYearDifference(dateTime1, date2),
             _ => 0
         };
+
         return abs ? Math.Abs(dateDiff) : dateDiff;
+    }
+
+    private static int GetCompleteMonthDifference(DateTime dateTime1, DateTime dateTime2)
+    {
+        var sign = dateTime1 >= dateTime2 ? 1 : -1;
+        var earlier = sign > 0 ? dateTime2 : dateTime1;
+        var later = sign > 0 ? dateTime1 : dateTime2;
+        var months = (later.Year - earlier.Year) * 12 + later.Month - earlier.Month;
+        if (earlier.AddMonths(months) > later)
+        {
+            months--;
+        }
+
+        return sign * months;
+    }
+
+    private static int GetCompleteYearDifference(DateTime dateTime1, DateTime dateTime2)
+    {
+        var sign = dateTime1 >= dateTime2 ? 1 : -1;
+        var earlier = sign > 0 ? dateTime2 : dateTime1;
+        var later = sign > 0 ? dateTime1 : dateTime2;
+        var years = later.Year - earlier.Year;
+        if (earlier.AddYears(years) > later)
+        {
+            years--;
+        }
+
+        return sign * years;
     }
 
     /// <summary>
@@ -126,18 +152,19 @@ public static class DateTimeExtensions
     /// <returns>The number of days in the month.</returns>
     public static int GetCountDaysOfMonth(this DateTime date)
     {
-        DateTime nextMonth = date.AddMonths(1);
-        return new DateTime(nextMonth.Year, nextMonth.Month, 1).AddDays(-1).Day;
+        return DateTime.DaysInMonth(date.Year, date.Month);
     }
 
     /// <summary>
-    /// Determines whether the specified date is today.
+    /// Determines whether the specified date falls on today's local calendar day.
     /// </summary>
     /// <param name="dt">The date to check.</param>
     /// <returns><c>true</c> if the date is today; otherwise, <c>false</c>.</returns>
     public static bool IsToday(this DateTime dt)
     {
-        return dt.Date == DateTime.Today;
+        var localDate = dt.Kind == DateTimeKind.Utc ? dt.ToLocalTime() : dt;
+
+        return localDate.Date == DateTime.Today;
     }
 
     /// <summary>
@@ -150,16 +177,6 @@ public static class DateTimeExtensions
     public static bool InRange(this DateTime @this, DateTime minValue, DateTime maxValue)
     {
         return @this >= minValue && @this <= maxValue;
-    }
-
-    /// <summary>
-    /// Gets the day of the year for the specified date.
-    /// </summary>
-    /// <param name="dateSrc">The source date.</param>
-    /// <returns>The day of the year (1-366).</returns>
-    public static int DayInYear(this DateTime dateSrc)
-    {
-        return dateSrc.DayOfYear;
     }
 
     /// <summary>
@@ -212,7 +229,7 @@ public static class DateTimeExtensions
     /// <summary>
     /// Gets the total number of days in the specified year.
     /// </summary>
-    /// <param name="year">The year to get the day count for.</param>
+    /// <param name="year">The year in the Gregorian calendar to get the day count for.</param>
     /// <returns>The number of days in the year (365 or 366).</returns>
     public static int GetDays(int year)
     {
@@ -222,14 +239,14 @@ public static class DateTimeExtensions
     /// <summary>
     /// Gets the total number of days in the specified year using the specified culture's calendar.
     /// </summary>
-    /// <param name="year">The year to get the day count for.</param>
-    /// <param name="culture">The culture whose calendar to use.</param>
+    /// <param name="year">The year in the selected calendar's current era.</param>
+    /// <param name="culture">The culture whose DateTimeFormat calendar to use.</param>
     /// <returns>The number of days in the year.</returns>
     public static int GetDays(int year, CultureInfo culture)
     {
-        var first = new DateTime(year, 1, 1, culture.Calendar);
-        var last = new DateTime(year + 1, 1, 1, culture.Calendar);
-        return first.GetDays(last);
+        ArgumentNullException.ThrowIfNull(culture);
+
+        return culture.DateTimeFormat.Calendar.GetDaysInYear(year);
     }
 
     /// <summary>
@@ -243,14 +260,17 @@ public static class DateTimeExtensions
     }
 
     /// <summary>
-    /// Gets the total number of days in the year of the specified date using the specified culture's calendar.
+    /// Gets the total number of days in the calendar year and era containing the specified date.
     /// </summary>
     /// <param name="date">The date whose year to get the day count for.</param>
-    /// <param name="culture">The culture whose calendar to use.</param>
+    /// <param name="culture">The culture whose DateTimeFormat calendar to use.</param>
     /// <returns>The number of days in the year.</returns>
     public static int GetDays(this DateTime date, CultureInfo culture)
     {
-        return GetDays(date.Year, culture);
+        ArgumentNullException.ThrowIfNull(culture);
+        var calendar = culture.DateTimeFormat.Calendar;
+
+        return calendar.GetDaysInYear(calendar.GetYear(date), calendar.GetEra(date));
     }
 
     /// <summary>
@@ -293,35 +313,13 @@ public static class DateTimeExtensions
     }
 
     /// <summary>
-    /// Determines whether the source date is before the specified date.
-    /// </summary>
-    /// <param name="source">The source date.</param>
-    /// <param name="other">The date to compare with.</param>
-    /// <returns><c>true</c> if the source date is before the other date; otherwise, <c>false</c>.</returns>
-    public static bool IsBefore(this DateTime source, DateTime other)
-    {
-        return source.CompareTo(other) < 0;
-    }
-
-    /// <summary>
-    /// Determines whether the source date is after the specified date.
-    /// </summary>
-    /// <param name="source">The source date.</param>
-    /// <param name="other">The date to compare with.</param>
-    /// <returns><c>true</c> if the source date is after the other date; otherwise, <c>false</c>.</returns>
-    public static bool IsAfter(this DateTime source, DateTime other)
-    {
-        return source.CompareTo(other) > 0;
-    }
-
-    /// <summary>
     /// Gets the start of the day (00:00:00.000) for the specified date.
     /// </summary>
     /// <param name="dateTime">The date to get the start of day for.</param>
     /// <returns>A <see cref="DateTime"/> representing the start of the day.</returns>
     public static DateTime StartOfDay(this DateTime dateTime)
     {
-        return new DateTime(dateTime.Year, dateTime.Month, dateTime.Day);
+        return dateTime.Date;
     }
 
     /// <summary>
@@ -341,7 +339,7 @@ public static class DateTimeExtensions
     /// <returns>A <see cref="DateTime"/> representing the first day of the month.</returns>
     public static DateTime StartOfMonth(this DateTime dateTime)
     {
-        return new DateTime(dateTime.Year, dateTime.Month, 1);
+        return new DateTime(dateTime.Year, dateTime.Month, 1, 0, 0, 0, dateTime.Kind);
     }
 
     /// <summary>
@@ -351,17 +349,7 @@ public static class DateTimeExtensions
     /// <returns>A <see cref="DateTime"/> representing the end of the month.</returns>
     public static DateTime EndOfMonth(this DateTime dateTime)
     {
-        return new DateTime(dateTime.Year, dateTime.Month, 1).AddMonths(1).AddMilliseconds(-1);
-    }
-
-    /// <summary>
-    /// Gets the first day of the month for the specified date (alias for StartOfMonth).
-    /// </summary>
-    /// <param name="dateTime">The date to get the first day of month for.</param>
-    /// <returns>A <see cref="DateTime"/> representing the first day of the month.</returns>
-    public static DateTime FirstDayOfMonth(this DateTime dateTime)
-    {
-        return dateTime.StartOfMonth();
+        return dateTime.StartOfMonth().AddMonths(1).AddMilliseconds(-1);
     }
 
     /// <summary>
@@ -371,7 +359,7 @@ public static class DateTimeExtensions
     /// <returns>A <see cref="DateTime"/> representing the last day of the month.</returns>
     public static DateTime LastDayOfMonth(this DateTime date)
     {
-        return new DateTime(date.Year, date.Month, date.GetCountDaysOfMonth());
+        return new DateTime(date.Year, date.Month, date.GetCountDaysOfMonth(), 0, 0, 0, date.Kind);
     }
 
     /// <summary>
@@ -381,7 +369,7 @@ public static class DateTimeExtensions
     /// <returns>A <see cref="DateTime"/> representing the end of the year.</returns>
     public static DateTime EndOfYear(this DateTime dateTime)
     {
-        return new DateTime(dateTime.Year, 1, 1).AddYears(1).AddMilliseconds(-1);
+        return new DateTime(dateTime.Year, 1, 1, 0, 0, 0, dateTime.Kind).AddYears(1).AddMilliseconds(-1);
     }
 
     /// <summary>
@@ -394,8 +382,8 @@ public static class DateTimeExtensions
     {
         return timeMode switch
         {
-            TimeMode.Zero => new DateTime(dateTime.Year, dateTime.Month, dateTime.Day, 0, 0, 0, 0),
-            TimeMode.Full => new DateTime(dateTime.Year, dateTime.Month, dateTime.Day, 23, 59, 59, 999),
+            TimeMode.Zero => new DateTime(dateTime.Year, dateTime.Month, dateTime.Day, 0, 0, 0, 0, dateTime.Kind),
+            TimeMode.Full => new DateTime(dateTime.Year, dateTime.Month, dateTime.Day, 23, 59, 59, 999, dateTime.Kind),
             _ => dateTime
         };
     }
@@ -436,7 +424,8 @@ public static class DateTimeExtensions
             hour ?? current.Hour,
             minute ?? current.Minute,
             second ?? current.Second,
-            millisecond ?? current.Millisecond);
+            millisecond ?? current.Millisecond,
+            current.Kind);
     }
 
 #if NET6_0_OR_GREATER
@@ -522,6 +511,13 @@ public static class DateTimeExtensions
 
 #endif
 
+    /// <summary>
+    /// 将日期转换为带偏移量的时间；未指定种类的日期按本地时间解释。
+    /// </summary>
+    /// <param name="value">要转换的日期。</param>
+    /// <returns>保留原日期及其 UTC 或本地偏移量的时间。</returns>
+    /// <exception cref="ArgumentOutOfRangeException">本地偏移量使对应的 UTC 时间超出有效范围。</exception>
+    /// <remarks>最小值和最大值也遵循 DateTimeOffset 的范围约束；需要零偏移量时应传入 UTC 日期。</remarks>
     public static DateTimeOffset ToDateTimeOffset(this DateTime value)
     {
         if (value.Kind == DateTimeKind.Unspecified)
@@ -532,28 +528,20 @@ public static class DateTimeExtensions
         return new DateTimeOffset(value);
     }
 
+    /// <summary>
+    /// 将可空日期转换为带偏移量的时间；未指定种类的日期按本地时间解释。
+    /// </summary>
+    /// <param name="input">要转换的可空日期。</param>
+    /// <returns>转换后的时间；输入为 null 时返回 null。</returns>
+    /// <exception cref="ArgumentOutOfRangeException">本地偏移量使对应的 UTC 时间超出有效范围。</exception>
     [return: NotNullIfNotNull(nameof(input))]
-    public static DateTimeOffset? ToDateTimeOffset(this DateTime? input)
-    {
-        if (input == null)
-        {
-            return null;
-        }
-
-        var value = input.Value;
-        if (value.Kind == DateTimeKind.Unspecified)
-        {
-            var localDateTime = DateTime.SpecifyKind(value, DateTimeKind.Local);
-            return new DateTimeOffset(localDateTime);
-        }
-        return new DateTimeOffset(value);
-    }
+    public static DateTimeOffset? ToDateTimeOffset(this DateTime? input) => input?.ToDateTimeOffset();
 
     /// <summary>
-    /// Gets the number of weeks in the specified year according to the specified culture's calendar.
+    /// Gets the number of weeks belonging to the specified Gregorian year using the culture's week rules.
     /// </summary>
     /// <param name="year">The year to get week count for (1-9999)</param>
-    /// <param name="culture">The culture info to use for calculation. If null, uses default culture</param>
+    /// <param name="culture">The culture supplying the first day and week rule. If null, uses the invariant culture.</param>
     /// <returns>The total number of weeks in the specified year</returns>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when year is not between 1 and 9999</exception>
     public static int GetWeekCountOfYear(int year, CultureInfo? culture = null)
@@ -565,12 +553,12 @@ public static class DateTimeExtensions
 
         culture ??= CultureInfo.InvariantCulture;
 
-        var calendar = culture.Calendar;
+        var calendar = CultureInfo.InvariantCulture.Calendar;
         var firstDayOfWeek = culture.DateTimeFormat.FirstDayOfWeek;
         var calendarWeekRule = culture.DateTimeFormat.CalendarWeekRule;
 
-        // Get the last day of the year
-        var lastDayOfYear = new DateTime(year, 12, 31);
+        // 四日首周规则下，12 月 28 日始终属于当年的最后一周，避免把下一年的首周计入。
+        var lastDayOfYear = new DateTime(year, 12, calendarWeekRule == CalendarWeekRule.FirstFourDayWeek ? 28 : 31);
         var weekOfLastDay = calendar.GetWeekOfYear(lastDayOfYear, calendarWeekRule, firstDayOfWeek);
 
         return weekOfLastDay;
@@ -630,7 +618,7 @@ public static class DateTimeExtensions
             var targetWeekEnd = targetWeekStart.AddDays(7).AddMilliseconds(-1);
             return Tuple.Create(targetWeekStart, targetWeekEnd);
 #else
-        var targetWeekStart = firstWeekStartEndDay.Start.AddDays(7 * (weekNumber - 1));
+        var targetWeekStart = firstWeekStartEndDay.End.Date.AddDays(7 * (weekNumber - 2) + 1);
         var targetWeekEnd = targetWeekStart.AddDays(7).AddMilliseconds(-1);
         return (targetWeekStart, targetWeekEnd);
 #endif

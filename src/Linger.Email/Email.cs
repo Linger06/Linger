@@ -7,36 +7,55 @@ using MimeKit;
 
 namespace Linger.Email;
 
-public class Email : IEmail, IDisposable
+public class Email : IEmail
 {
     private readonly EmailConfig _emailConfig;
-    private readonly SmtpClient _smtpClient;
-    private Action<string>? _actionSendCompletedCallback;
-    private bool _disposed;
 
     public Email(EmailConfig emailConfig)
     {
         _emailConfig = emailConfig ?? throw new ArgumentNullException(nameof(emailConfig));
-        _smtpClient = new SmtpClient();
-        _smtpClient.MessageSent += SmtpClient_MessageSent;
+    }
+
+    /// <summary>
+    /// Creates the SMTP client used by a single send operation. Each send creates its own client
+    /// so concurrent sends never share mutable transport state.
+    /// </summary>
+    /// <returns>A new <see cref="ISmtpClient"/> instance.</returns>
+    protected virtual ISmtpClient CreateClient()
+    {
+        return new SmtpClient();
     }
 
     public virtual async Task SendAsync(EmailMessage emailMessage, Action<string>? completedCallback = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(emailMessage);
 
+        ValidateAndSetupEmailMessage(emailMessage);
+        var ownedAttachmentStreams = new List<Stream>();
+
         try
         {
-            ValidateAndSetupEmailMessage(emailMessage);
-            var mimeMessage = CreateMimeMessage(emailMessage);
-            _actionSendCompletedCallback = completedCallback;
+            var mimeMessage = CreateMimeMessage(emailMessage, ownedAttachmentStreams);
 
-            await ConnectToServerAsync(cancellationToken).ConfigureAwait(false);
-            await SendMessageAsync(mimeMessage, cancellationToken).ConfigureAwait(false);
+            using var smtpClient = CreateClient();
+            smtpClient.MessageSent += (_, e) => completedCallback?.Invoke(e.Response);
+
+            try
+            {
+                await ConnectToServerAsync(smtpClient, cancellationToken).ConfigureAwait(false);
+                await SendMessageAsync(smtpClient, mimeMessage, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await DisconnectAsync(smtpClient, CancellationToken.None).ConfigureAwait(false);
+            }
         }
         finally
         {
-            await DisconnectAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var stream in ownedAttachmentStreams)
+            {
+                stream.Dispose();
+            }
         }
     }
 
@@ -49,50 +68,61 @@ public class Email : IEmail, IDisposable
         emailMessage.Bcc ??= _emailConfig.Bcc;
     }
 
-    private async Task ConnectToServerAsync(CancellationToken cancellationToken)
+    private async Task ConnectToServerAsync(ISmtpClient smtpClient, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(_emailConfig.Host);
         var secureOptions = DetermineSecureOptions();
-        await _smtpClient.ConnectAsync(_emailConfig.Host, _emailConfig.Port, secureOptions, cancellationToken).ConfigureAwait(false);
-
-        if (_emailConfig.UserName.IsNotNullOrEmpty())
+        var userName = _emailConfig.UserName;
+        var password = _emailConfig.Password;
+        var hasCredentials = userName.IsNotNullOrEmpty() || password.IsNotNullOrEmpty();
+        if (hasCredentials && secureOptions == SecureSocketOptions.None)
         {
-            await _smtpClient.AuthenticateAsync(_emailConfig.UserName, _emailConfig.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
+            throw new InvalidOperationException($"SMTP credentials require {nameof(EmailConfig.UseStartTls)} or {nameof(EmailConfig.UseSsl)}.");
+        }
+
+        await smtpClient.ConnectAsync(_emailConfig.Host, _emailConfig.Port, secureOptions, cancellationToken).ConfigureAwait(false);
+
+        if (hasCredentials && !smtpClient.IsSecure)
+        {
+            throw new InvalidOperationException("SMTP credentials require an encrypted connection.");
+        }
+
+        if (userName.IsNotNullOrEmpty())
+        {
+            await smtpClient.AuthenticateAsync(userName, password ?? string.Empty, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private SecureSocketOptions DetermineSecureOptions()
+    private SecureSocketOptions DetermineSecureOptions() => _emailConfig switch
     {
-        if (_emailConfig is { UseStartTls: false, UseSsl: false })
-        {
-            return SecureSocketOptions.None;
-        }
-        return _emailConfig.UseStartTls ? SecureSocketOptions.StartTls : SecureSocketOptions.Auto;
+        { UseStartTls: true } => SecureSocketOptions.StartTls,
+        { UseSsl: true } => SecureSocketOptions.SslOnConnect,
+        _ => SecureSocketOptions.None
+    };
+
+    private static async Task SendMessageAsync(ISmtpClient smtpClient, MimeMessage message, CancellationToken cancellationToken)
+    {
+        await smtpClient.SendAsync(message, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task SendMessageAsync(MimeMessage message, CancellationToken cancellationToken)
+    private static async Task DisconnectAsync(ISmtpClient smtpClient, CancellationToken cancellationToken)
     {
-        await _smtpClient.SendAsync(message, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task DisconnectAsync(CancellationToken cancellationToken)
-    {
-        if (_smtpClient.IsConnected)
+        if (smtpClient.IsConnected)
         {
-            await _smtpClient.DisconnectAsync(true, cancellationToken).ConfigureAwait(false);
+            await smtpClient.DisconnectAsync(true, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private void SmtpClient_MessageSent(object? sender, MessageSentEventArgs e)
-    {
-        _actionSendCompletedCallback?.Invoke(e.Response);
-    }
-
-    private static MimeMessage CreateMimeMessage(EmailMessage emailMessage)
+    private static MimeMessage CreateMimeMessage(EmailMessage emailMessage, List<Stream> ownedAttachmentStreams)
     {
         var message = new MimeMessage();
         AddMessageAddresses(message, emailMessage);
-        AddMessageContent(message, emailMessage);
+
+        var bodyBuilder = new BodyBuilder();
+        ProcessAttachments(emailMessage, bodyBuilder, ownedAttachmentStreams);
+        SetMessageBody(bodyBuilder, emailMessage);
+        message.Body = bodyBuilder.ToMessageBody();
+
         SetMessageProperties(message, emailMessage);
         message.Prepare(EncodingConstraint.SevenBit);
         return message;
@@ -117,24 +147,21 @@ public class Email : IEmail, IDisposable
         }
     }
 
-    private static void AddMessageContent(MimeMessage message, EmailMessage emailMessage)
-    {
-        var bodyBuilder = new BodyBuilder();
-        ProcessAttachments(emailMessage, bodyBuilder);
-        SetMessageBody(bodyBuilder, emailMessage);
-        message.Body = bodyBuilder.ToMessageBody();
-    }
-
-    private static void ProcessAttachments(EmailMessage emailMessage, BodyBuilder bodyBuilder)
+    private static void ProcessAttachments(
+        EmailMessage emailMessage,
+        BodyBuilder bodyBuilder,
+        List<Stream> ownedAttachmentStreams)
     {
         if (emailMessage.AttachmentsPath?.Count > 0)
         {
             foreach (var path in emailMessage.AttachmentsPath)
             {
+                var stream = File.OpenRead(path);
+                ownedAttachmentStreams.Add(stream);
                 var attachment = new AttachmentInfo
                 {
                     FileName = Path.GetFileName(path),
-                    Stream = File.OpenRead(path)
+                    Stream = stream
                 };
                 var mimePart = CreateMimePart(attachment);
                 bodyBuilder.Attachments.Add(mimePart);
@@ -164,7 +191,7 @@ public class Email : IEmail, IDisposable
         Stream stream = att.Stream ?? throw new ArgumentException("The attachment must provide a stream or data.", nameof(att));
         attachment.Content = new MimeContent(stream);
         attachment.ContentDisposition = new ContentDisposition(ContentDisposition.Attachment);
-        attachment.ContentTransferEncoding = ContentEncoding.Base64;
+        attachment.ContentTransferEncoding = att.ContentTransferEncoding;
         attachment.FileName = ConvertHeaderToBase64(att.FileName, Encoding.UTF8);
 
         return attachment;
@@ -200,45 +227,4 @@ public class Email : IEmail, IDisposable
         return $"=?{encoding.WebName}?B?{base64String}?=";
     }
 
-    public void Dispose()
-    {
-        Dispose(true);
-        GC.SuppressFinalize(this);
-    }
-
-    protected virtual void Dispose(bool disposing)
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        if (disposing)
-        {
-            _smtpClient.MessageSent -= SmtpClient_MessageSent;
-            _smtpClient.Dispose();
-        }
-
-        _disposed = true;
-    }
-
-    public virtual async ValueTask DisposeAsync()
-    {
-        await DisposeAsyncCore().ConfigureAwait(false);
-        Dispose(false);
-        GC.SuppressFinalize(this);
-    }
-
-    protected virtual async ValueTask DisposeAsyncCore()
-    {
-        if (_disposed) return;
-
-        if (_smtpClient.IsConnected)
-        {
-            await _smtpClient.DisconnectAsync(true, CancellationToken.None).ConfigureAwait(false);
-        }
-        _smtpClient.MessageSent -= SmtpClient_MessageSent;
-        _smtpClient.Dispose();
-        _disposed = true;
-    }
 }

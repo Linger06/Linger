@@ -1,9 +1,12 @@
 namespace Linger.Audit.Contracts;
 
+/// <summary>
+/// Provides the identifier of the user responsible for an audited operation.
+/// </summary>
 public interface IAuditUserProvider
 {
-    [Obsolete("UserName will be removed in 2.0.0. Use GetUser() instead.")]
-    string? UserName { get; }
-
-    string GetUser();
+    /// <summary>
+    /// Gets the current user identifier, or <see langword="null"/> when no authenticated user is available.
+    /// </summary>
+    string? GetUser();
 }

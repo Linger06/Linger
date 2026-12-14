@@ -36,8 +36,9 @@ public static partial class StringExtensions
         if (short.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out result))
             return true;
 
-        const NumberStyles wholeNumberStyles = NumberStyles.Number | NumberStyles.AllowExponent;
-        return decimal.TryParse(trimmed, wholeNumberStyles, CultureInfo.InvariantCulture, out var dec) &&
+        if (!HasValidThousandsGrouping(trimmed)) return false;
+
+        return decimal.TryParse(trimmed, NumericTextStyles, CultureInfo.InvariantCulture, out var dec) &&
                dec.TryToShort(out result);
     }
 
@@ -87,8 +88,9 @@ public static partial class StringExtensions
         if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out result))
             return true;
 
-        const NumberStyles wholeNumberStyles = NumberStyles.Number | NumberStyles.AllowExponent;
-        return decimal.TryParse(trimmed, wholeNumberStyles, CultureInfo.InvariantCulture, out var dec) &&
+        if (!HasValidThousandsGrouping(trimmed)) return false;
+
+        return decimal.TryParse(trimmed, NumericTextStyles, CultureInfo.InvariantCulture, out var dec) &&
                dec.TryToInt(out result);
     }
 
@@ -116,8 +118,9 @@ public static partial class StringExtensions
         if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out result))
             return true;
 
-        const NumberStyles wholeNumberStyles = NumberStyles.Number | NumberStyles.AllowExponent;
-        return decimal.TryParse(trimmed, wholeNumberStyles, CultureInfo.InvariantCulture, out var dec) &&
+        if (!HasValidThousandsGrouping(trimmed)) return false;
+
+        return decimal.TryParse(trimmed, NumericTextStyles, CultureInfo.InvariantCulture, out var dec) &&
                dec.TryToLong(out result);
     }
 
@@ -141,8 +144,10 @@ public static partial class StringExtensions
         result = 0m;
         if (string.IsNullOrWhiteSpace(value)) return false;
 
-        const NumberStyles permissiveStyles = NumberStyles.Number | NumberStyles.AllowExponent;
-        return decimal.TryParse(value!.Trim(), permissiveStyles, CultureInfo.InvariantCulture, out result);
+        var trimmed = value!.Trim();
+        if (!HasValidThousandsGrouping(trimmed)) return false;
+
+        return decimal.TryParse(trimmed, NumericTextStyles, CultureInfo.InvariantCulture, out result);
     }
 
     public static decimal ToDecimal(this string? value)
@@ -150,8 +155,8 @@ public static partial class StringExtensions
         ArgumentNullException.ThrowIfNull(value);
         if (value.TryToDecimal(out var result)) return result;
 
-        const NumberStyles strictStyles = NumberStyles.Number | NumberStyles.AllowExponent;
-        return decimal.Parse(value, strictStyles, CultureInfo.InvariantCulture);
+        ThrowIfInvalidThousandsGrouping(value, "Decimal");
+        return decimal.Parse(value, NumericTextStyles, CultureInfo.InvariantCulture);
     }
 
     public static decimal? ToDecimalOrNull(this string? value) => value.TryToDecimal(out var r) ? r : null;
@@ -173,8 +178,21 @@ public static partial class StringExtensions
         if (string.IsNullOrWhiteSpace(value)) return false;
 
         var trimmed = value ?? string.Empty;
-        return double.TryParse(trimmed.Trim(), NumberStyles.Float | NumberStyles.AllowThousands,
-            CultureInfo.InvariantCulture, out result);
+        if (!HasValidThousandsGrouping(trimmed.Trim())) return false;
+
+        if (!double.TryParse(trimmed.Trim(), NumericTextStyles,
+            CultureInfo.InvariantCulture, out result))
+        {
+            return false;
+        }
+
+        if (double.IsInfinity(result) && IsOverflowedNumberText(trimmed))
+        {
+            result = 0d;
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -188,7 +206,14 @@ public static partial class StringExtensions
         var nonNullValue = value;
         if (nonNullValue.TryToDouble(out var result)) return result;
 
-        return double.Parse(nonNullValue, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture);
+        ThrowIfInvalidThousandsGrouping(nonNullValue, "Double");
+        var parsed = double.Parse(nonNullValue, NumericTextStyles, CultureInfo.InvariantCulture);
+        if (double.IsInfinity(parsed))
+        {
+            throw new OverflowException("Value was either too large or too small for a Double.");
+        }
+
+        return parsed;
     }
 
     /// <summary>
@@ -222,8 +247,21 @@ public static partial class StringExtensions
         if (string.IsNullOrWhiteSpace(value)) return false;
 
         var trimmed = value ?? string.Empty;
-        return float.TryParse(trimmed.Trim(), NumberStyles.Float | NumberStyles.AllowThousands,
-            CultureInfo.InvariantCulture, out result);
+        if (!HasValidThousandsGrouping(trimmed.Trim())) return false;
+
+        if (!float.TryParse(trimmed.Trim(), NumericTextStyles,
+            CultureInfo.InvariantCulture, out result))
+        {
+            return false;
+        }
+
+        if (float.IsInfinity(result) && IsOverflowedNumberText(trimmed))
+        {
+            result = 0f;
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -237,7 +275,14 @@ public static partial class StringExtensions
         var nonNullValue = value;
         if (nonNullValue.TryToFloat(out var result)) return result;
 
-        return float.Parse(nonNullValue, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture);
+        ThrowIfInvalidThousandsGrouping(nonNullValue, "Single");
+        var parsed = float.Parse(nonNullValue, NumericTextStyles, CultureInfo.InvariantCulture);
+        if (float.IsInfinity(parsed))
+        {
+            throw new OverflowException("Value was either too large or too small for a Single.");
+        }
+
+        return parsed;
     }
 
     /// <summary>
@@ -301,7 +346,7 @@ public static partial class StringExtensions
         => value.TryToBool(out var r) ? r : defaultValue;
 
     public static bool ToBoolOrDefault(this string? value, Func<bool>? defaultValueFunc)
-        => value.TryToBool(out var r) ? r : (defaultValueFunc != null ? defaultValueFunc() : default);
+        => value.TryToBool(out var r) ? r : (defaultValueFunc is not null ? defaultValueFunc() : default);
 
     #endregion
 
@@ -323,10 +368,11 @@ public static partial class StringExtensions
 
     public static byte[] ToBytes(this string? value, Encoding? encoding = null)
     {
+        ArgumentNullException.ThrowIfNull(value);
         if (value.TryToBytes(encoding ?? Encoding.UTF8, out var result))
             return result;
 
-        throw new ArgumentNullException(nameof(value), "Strict conversion requires a non-empty string input.");
+        throw new ArgumentException("Strict conversion requires a non-empty string input.", nameof(value));
     }
 
     public static byte[]? ToBytesOrNull(this string? value, Encoding? encoding = null)
@@ -358,6 +404,10 @@ public static partial class StringExtensions
 
     #endregion
 
+    // 所有数值类型共用的文本样式：允许前后空白、前导符号、小数点、千分位和指数。
+    // 刻意不用 NumberStyles.Number，它带 AllowTrailingSign，会把 "5-" 悄悄解析成 -5 而反转符号
+    private const NumberStyles NumericTextStyles = NumberStyles.Float | NumberStyles.AllowThousands;
+
     private static T ParseStrictWholeNumberText<T>(
         string value,
         decimal minValue,
@@ -369,16 +419,17 @@ public static partial class StringExtensions
         if (trimmed.Length == 0)
             throw new FormatException($"String '{value}' was not recognized as a valid {targetTypeName}.");
 
-        const NumberStyles wholeNumberStyles = NumberStyles.Number | NumberStyles.AllowExponent;
+        if (!HasValidThousandsGrouping(trimmed))
+            throw new FormatException($"String '{value}' was not recognized as a valid {targetTypeName}.");
 
         decimal parsed;
         try
         {
-            parsed = decimal.Parse(trimmed, wholeNumberStyles, CultureInfo.InvariantCulture);
+            parsed = decimal.Parse(trimmed, NumericTextStyles, CultureInfo.InvariantCulture);
         }
-        catch (FormatException)
+        catch (FormatException ex)
         {
-            throw new FormatException($"String '{value}' was not recognized as a valid {targetTypeName}.");
+            throw new FormatException($"String '{value}' was not recognized as a valid {targetTypeName}.", ex);
         }
 
         if (parsed % 1 != 0)
@@ -388,5 +439,76 @@ public static partial class StringExtensions
             throw new OverflowException($"Value was either too large or too small for {targetTypeName}.");
 
         return converter(parsed);
+    }
+
+    // AllowThousands 不校验分组位置，"3,14" 会被解析成 314。整数部分只接受首组 1~3 位、其余每组正好 3 位的写法，
+    // 小数和指数部分不允许出现逗号。
+    private static bool HasValidThousandsGrouping(string value)
+    {
+        if (value.IndexOf(',') < 0)
+        {
+            return true;
+        }
+
+        var start = 0;
+        if (value.Length > start && (value[start] == '+' || value[start] == '-'))
+        {
+            start++;
+        }
+
+        var integerEnd = start;
+        while (integerEnd < value.Length && value[integerEnd] != '.' && value[integerEnd] != 'e' && value[integerEnd] != 'E')
+        {
+            integerEnd++;
+        }
+
+        if (value.IndexOf(',', integerEnd, value.Length - integerEnd) >= 0)
+        {
+            return false;
+        }
+
+        var groupLength = 0;
+        var seenSeparator = false;
+        for (var i = start; i < integerEnd; i++)
+        {
+            if (value[i] != ',')
+            {
+                groupLength++;
+                continue;
+            }
+
+            if (groupLength == 0 || groupLength > 3 || (seenSeparator && groupLength != 3))
+            {
+                return false;
+            }
+
+            seenSeparator = true;
+            groupLength = 0;
+        }
+
+        return groupLength == 3;
+    }
+
+    // .NET Core 3.0 起，溢出的浮点文本会被解析成 ±∞ 并返回成功，而 .NET Framework 返回失败。
+    // 含数字却得到无穷大只可能是溢出，据此统一各目标框架的行为；"Infinity" 这类符号文本不含数字，不受影响
+    private static bool IsOverflowedNumberText(string value)
+    {
+        foreach (var c in value)
+        {
+            if (IsAsciiDigit(c))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void ThrowIfInvalidThousandsGrouping(string value, string targetTypeName)
+    {
+        if (!HasValidThousandsGrouping(value.Trim()))
+        {
+            throw new FormatException($"String '{value}' was not recognized as a valid {targetTypeName}.");
+        }
     }
 }

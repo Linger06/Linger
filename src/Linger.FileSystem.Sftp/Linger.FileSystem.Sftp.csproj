@@ -1,8 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFrameworks>net10.0;net9.0;net8.0;netstandard2.0</TargetFrameworks>
-        <Version>1.6.4</Version>
+        <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;netstandard2.0</TargetFrameworks>
         <Description>
             An SFTP implementation of the Linger FileSystem abstraction.
             Provides a secure file transfer protocol client using SSH.NET for file operations.
@@ -14,15 +13,12 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="SSH.NET" Version="2025.1.0" />
+        <PackageReference Include="SSH.NET" Version="2026.0.1" />
     </ItemGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="Linger.FileSystem.Sftp.UnitTests" />
         <ProjectReference Include="..\Linger.FileSystem\Linger.FileSystem.csproj" />
-    </ItemGroup>
-
-    <ItemGroup>
-      <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.301" />
     </ItemGroup>
 
 </Project>

@@ -24,30 +24,47 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
     /// </summary>
     protected readonly ILogger Logger = logger ?? NullLogger.Instance;
 
+    /// <summary>
+    /// 规范化后的 Excel 单元格值类型。
+    /// </summary>
+    protected enum ExcelCellValueKind
+    {
+        Empty,
+        Text,
+        Boolean,
+        Integer,
+        Decimal,
+        DateTime
+    }
+
+    /// <summary>
+    /// 规范化后的 Excel 单元格值。
+    /// </summary>
+    protected readonly struct ExcelCellValue(ExcelCellValueKind kind, object? value)
+    {
+        public ExcelCellValueKind Kind { get; } = kind;
+
+        public object? Value { get; } = value;
+    }
+
     #region IExcelService简单实现 - 调用IExcel实现
 
-    /// <summary>
-    /// 数据表格转 Excel 文件 - 简单版本
-    /// </summary>
-    string IExcelService.DataTableToExcel(DataTable dataTable, string fullFileName, string sheetsName, string title)
+    /// <inheritdoc />
+    public string DataTableToExcel(DataTable dataTable, string fullFileName, string sheetsName = ExcelOptions.DefaultSheetName, string title = "")
     {
-        return DataTableToExcel(dataTable, fullFileName, sheetsName, title, action: null, styleAction: null);
+        return DataTableToExcelCore(dataTable, fullFileName, sheetsName, title, action: null, styleAction: null);
     }
 
-    /// <summary>
-    /// 数据集转 Excel 文件 - 简单版本
-    /// </summary>
-    string IExcelService.DataSetToExcel(DataSet dataSet, string fullFileName, string defaultSheetName)
+    /// <inheritdoc />
+    public string DataSetToExcel(DataSet dataSet, string fullFileName, string defaultSheetName = ExcelOptions.DefaultDataSetSheetPrefix)
     {
-        return DataSetToExcel(dataSet, fullFileName, defaultSheetName, action: null, styleAction: null);
+        return DataSetToExcelCore(dataSet, fullFileName, defaultSheetName, action: null, styleAction: null);
     }
 
-    /// <summary>
-    /// 对象集合转 Excel 文件 - 简单版本
-    /// </summary>
-    string IExcelService.CollectionToExcel<T>(List<T> list, string fullFileName, string sheetsName, string title)
+    /// <inheritdoc />
+    public string CollectionToExcel<T>(List<T> list, string fullFileName, string sheetsName = ExcelOptions.DefaultSheetName, string title = "") where T : class
     {
-        return CollectionToExcel(list, fullFileName, sheetsName, title, action: null, styleAction: null);
+        return CollectionToExcelCore(list, fullFileName, sheetsName, title, action: null, styleAction: null);
     }
 
     /// <summary>
@@ -66,61 +83,6 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
         return DataTableToMemoryStream(dataTable, sheetsName, title, action: null, styleAction: null);
     }
 
-    /// <summary>
-    /// 将Stream转换为DataTable - 简单版本
-    /// </summary>
-    DataTable? IExcelService.StreamToDataTable(Stream stream, string? sheetName, int headerRowIndex, bool addEmptyRow, CancellationToken cancellationToken)
-    {
-        return StreamToDataTable(stream, sheetName, headerRowIndex, addEmptyRow, cancellationToken);
-    }
-
-    /// <summary>
-    /// 将Stream转换为对象列表 - 简单版本
-    /// </summary>
-    List<T>? IExcelService.StreamToList<T>(Stream stream, string? sheetName, int headerRowIndex, bool addEmptyRow, CancellationToken cancellationToken)
-    {
-        return StreamToList<T>(stream, sheetName, headerRowIndex, addEmptyRow, cancellationToken);
-    }
-
-    /// <summary>
-    /// 将Stream转换为DataSet - 简单版本
-    /// </summary>
-    DataSet? IExcelService.StreamToDataSet(Stream stream, int headerRowIndex, bool addEmptyRow, CancellationToken cancellationToken)
-    {
-        return StreamToDataSet(stream, headerRowIndex, addEmptyRow, cancellationToken);
-    }
-
-    DataSet? IExcelService.StreamToDataSet(Stream stream, IEnumerable<string>? sheetNames, int headerRowIndex, bool addEmptyRow, CancellationToken cancellationToken)
-    {
-        return StreamToDataSet(stream, sheetNames, headerRowIndex, addEmptyRow, cancellationToken);
-    }
-
-    DataSet? IExcelService.StreamToDataSet(Stream stream, Func<string, int?> headerRowIndexSelector, bool addEmptyRow, CancellationToken cancellationToken)
-    {
-        return StreamToDataSet(stream, headerRowIndexSelector, addEmptyRow, cancellationToken);
-    }
-
-    DataSet? IExcelService.StreamToDataSet(Stream stream, IEnumerable<string>? sheetNames, Func<string, int?> headerRowIndexSelector, bool addEmptyRow, CancellationToken cancellationToken)
-    {
-        return StreamToDataSet(stream, sheetNames, headerRowIndexSelector, addEmptyRow, cancellationToken);
-    }
-
-    /// <summary>
-    /// 异步将DataTable导出为Excel文件 - 简单版本
-    /// </summary>
-    Task<string> IExcelService.DataTableToExcelAsync(DataTable dataTable, string fullFileName, string sheetsName, string title, CancellationToken cancellationToken)
-    {
-        return DataTableToExcelAsync(dataTable, fullFileName, sheetsName, title, action: null, styleAction: null, cancellationToken);
-    }
-
-    /// <summary>
-    /// 异步将对象集合导出为Excel文件 - 简单版本
-    /// </summary>
-    Task<string> IExcelService.CollectionToExcelAsync<T>(List<T> list, string fullFileName, string sheetsName, string title, CancellationToken cancellationToken)
-    {
-        return CollectionToExcelAsync(list, fullFileName, sheetsName, title, action: null, styleAction: null, cancellationToken);
-    }
-
     #endregion
 
     #region IExcel抽象方法 - 由具体实现类实现
@@ -136,22 +98,14 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
     public abstract List<T>? ExcelToList<T>(string filePath, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false) where T : class, new();
 
     /// <summary>
+    /// 使用行映射委托将 Excel 文件转换为对象列表。
+    /// </summary>
+    public abstract List<T>? ExcelToList<T>(string filePath, Func<ExcelRow, T> map, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false);
+
+    /// <summary>
     /// 将Stream转换为DataTable（推荐 - 同步版本）
     /// </summary>
     public abstract DataTable? StreamToDataTable(Stream stream, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// 将Stream转换为DataTable（推荐 - 异步版本）
-    /// </summary>
-    /// <remarks>
-    /// 取消采用协作式检查，不能强制中断底层提供方的同步解析阶段。
-    /// </remarks>
-    public virtual async Task<DataTable?> StreamToDataTableAsync(Stream stream, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ExecuteImportAsync(
-            cancellationToken,
-            () => StreamToDataTable(stream, sheetName, headerRowIndex, addEmptyRow, cancellationToken)).ConfigureAwait(false);
-    }
 
     /// <summary>
     /// 将Stream转换为对象列表（推荐 - 同步版本）
@@ -159,22 +113,9 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
     public abstract List<T>? StreamToList<T>(Stream stream, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default) where T : class, new();
 
     /// <summary>
-    /// 将Stream转换为对象列表（推荐 - 异步版本）
+    /// 使用行映射委托将 Excel 流转换为对象列表。
     /// </summary>
-    /// <remarks>
-    /// 取消采用协作式检查，不能强制中断底层提供方的同步解析阶段。
-    /// </remarks>
-    public virtual async Task<List<T>?> StreamToListAsync<T>(Stream stream, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default) where T : class, new()
-    {
-        return await ExecuteImportAsync(
-            cancellationToken,
-            () => StreamToList<T>(stream, sheetName, headerRowIndex, addEmptyRow, cancellationToken)).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 将Excel文件转换为DataSet(所有工作表)
-    /// </summary>
-    public abstract DataSet? ExcelToDataSet(string filePath, int headerRowIndex = 0, bool addEmptyRow = false);
+    public abstract List<T>? StreamToList<T>(Stream stream, Func<ExcelRow, T> map, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 将Excel文件转换为DataSet(指定工作表)
@@ -182,32 +123,9 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
     public abstract DataSet? ExcelToDataSet(string filePath, IEnumerable<string>? sheetNames, int headerRowIndex = 0, bool addEmptyRow = false);
 
     /// <summary>
-    /// 将Excel文件转换为DataSet(所有工作表)，支持为每个工作表指定不同的表头行
-    /// </summary>
-    public abstract DataSet? ExcelToDataSet(string filePath, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false);
-
-    /// <summary>
     /// 将Excel文件转换为DataSet(指定工作表)，支持为每个工作表指定不同的表头行
     /// </summary>
-    public abstract DataSet? ExcelToDataSet(string filePath, IEnumerable<string>? sheetNames, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false);
-
-    /// <summary>
-    /// 将Stream转换为DataSet(所有工作表)（推荐 - 同步版本）
-    /// </summary>
-    public abstract DataSet? StreamToDataSet(Stream stream, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// 将Stream转换为DataSet(所有工作表)（推荐 - 异步版本）
-    /// </summary>
-    /// <remarks>
-    /// 取消采用协作式检查，不能强制中断底层提供方的同步解析阶段。
-    /// </remarks>
-    public virtual async Task<DataSet?> StreamToDataSetAsync(Stream stream, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ExecuteImportAsync(
-            cancellationToken,
-            () => StreamToDataSet(stream, headerRowIndex, addEmptyRow, cancellationToken)).ConfigureAwait(false);
-    }
+    public abstract DataSet? ExcelToDataSet(string filePath, Func<string, int?> headerRowIndexSelector, IEnumerable<string>? sheetNames = null, bool addEmptyRow = false);
 
     /// <summary>
     /// 将Stream转换为DataSet(指定工作表)（推荐 - 同步版本）
@@ -215,64 +133,20 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
     public abstract DataSet? StreamToDataSet(Stream stream, IEnumerable<string>? sheetNames, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 将Stream转换为DataSet(指定工作表)（推荐 - 异步版本）
-    /// </summary>
-    /// <remarks>
-    /// 取消采用协作式检查，不能强制中断底层提供方的同步解析阶段。
-    /// </remarks>
-    public virtual async Task<DataSet?> StreamToDataSetAsync(Stream stream, IEnumerable<string>? sheetNames, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ExecuteImportAsync(
-            cancellationToken,
-            () => StreamToDataSet(stream, sheetNames, headerRowIndex, addEmptyRow, cancellationToken)).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 将Stream转换为DataSet(所有工作表)，支持为每个工作表指定不同的表头行（推荐 - 同步版本）
-    /// </summary>
-    public abstract DataSet? StreamToDataSet(Stream stream, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// 将Stream转换为DataSet(所有工作表)，支持为每个工作表指定不同的表头行（推荐 - 异步版本）
-    /// </summary>
-    /// <remarks>
-    /// 取消采用协作式检查，不能强制中断底层提供方的同步解析阶段。
-    /// </remarks>
-    public virtual async Task<DataSet?> StreamToDataSetAsync(Stream stream, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ExecuteImportAsync(
-            cancellationToken,
-            () => StreamToDataSet(stream, headerRowIndexSelector, addEmptyRow, cancellationToken)).ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// 将Stream转换为DataSet(指定工作表)，支持为每个工作表指定不同的表头行（推荐 - 同步版本）
     /// </summary>
-    public abstract DataSet? StreamToDataSet(Stream stream, IEnumerable<string>? sheetNames, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// 将Stream转换为DataSet(指定工作表)，支持为每个工作表指定不同的表头行（推荐 - 异步版本）
-    /// </summary>
-    /// <remarks>
-    /// 取消采用协作式检查，不能强制中断底层提供方的同步解析阶段。
-    /// </remarks>
-    public virtual async Task<DataSet?> StreamToDataSetAsync(Stream stream, IEnumerable<string>? sheetNames, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ExecuteImportAsync(
-            cancellationToken,
-            () => StreamToDataSet(stream, sheetNames, headerRowIndexSelector, addEmptyRow, cancellationToken)).ConfigureAwait(false);
-    }
+    public abstract DataSet? StreamToDataSet(Stream stream, Func<string, int?> headerRowIndexSelector, IEnumerable<string>? sheetNames = null, bool addEmptyRow = false, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 数据表格转 Excel 文件（推荐）
     /// </summary>
-    public abstract string DataTableToExcel(DataTable dataTable, string fullFileName, string sheetsName = ExcelOptions.DefaultSheetName, string title = "",
+    protected abstract string DataTableToExcelCore(DataTable dataTable, string fullFileName, string sheetsName, string title,
         Action<TWorksheet, DataColumnCollection, DataRowCollection>? action = null, Action<TWorksheet>? styleAction = null);
 
     /// <summary>
     /// 数据集转 Excel 文件（推荐）
     /// </summary>
-    public abstract string DataSetToExcel(DataSet dataSet, string fullFileName, string defaultSheetName = ExcelOptions.DefaultDataSetSheetPrefix,
+    protected abstract string DataSetToExcelCore(DataSet dataSet, string fullFileName, string defaultSheetName,
         Action<TWorksheet, DataColumnCollection, DataRowCollection>? action = null, Action<TWorksheet>? styleAction = null);
 
     /// <summary>
@@ -286,16 +160,54 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
         string defaultSheetName = ExcelOptions.DefaultDataSetSheetPrefix);
 
     /// <summary>
+    /// 使用 Provider 特定的工作表回调将数据表直接导出到 Excel 文件。
+    /// </summary>
+    public abstract string DataTableToExcel(
+        DataTable dataTable,
+        string fullFileName,
+        Action<TWorksheet, DataColumnCollection, DataRowCollection>? action,
+        string sheetsName = ExcelOptions.DefaultSheetName,
+        string title = "",
+        Action<TWorksheet>? styleAction = null);
+
+    /// <summary>
+    /// 使用 Provider 特定的工作表回调将对象集合直接导出到 Excel 文件。
+    /// </summary>
+#if NET5_0_OR_GREATER
+    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("This method relies on reflection-based property discovery. For AOT/trimming scenarios, use the explicit-column export overloads.")]
+#endif
+    public abstract string CollectionToExcel<T>(
+        List<T> list,
+        string fullFileName,
+        Action<TWorksheet, PropertyInfo[]>? action,
+        string sheetsName = ExcelOptions.DefaultSheetName,
+        string title = "",
+        Action<TWorksheet>? styleAction = null)
+        where T : class;
+
+    /// <summary>
     /// 对象集合转 Excel 文件（推荐）
     /// </summary>
-    public abstract string CollectionToExcel<T>(List<T> list, string fullFileName, string sheetsName = ExcelOptions.DefaultSheetName, string title = "",
+    protected abstract string CollectionToExcelCore<T>(List<T> list, string fullFileName, string sheetsName, string title,
         Action<TWorksheet, PropertyInfo[]>? action = null, Action<TWorksheet>? styleAction = null) where T : class;
+
+    /// <summary>
+    /// 使用显式列定义将对象集合导出为 Excel 文件。
+    /// </summary>
+    public abstract string CollectionToExcel<T>(IEnumerable<T> items, IEnumerable<ExcelExportColumn<T>> columns, string fullFileName,
+        string sheetsName = ExcelOptions.DefaultSheetName, string title = "");
 
     /// <summary>
     /// 对象集合转 Excel 内存流（推荐）
     /// </summary>
     public abstract MemoryStream CollectionToMemoryStream<T>(List<T> list, string sheetsName = ExcelOptions.DefaultSheetName, string title = "",
         Action<TWorksheet, PropertyInfo[]>? action = null, Action<TWorksheet>? styleAction = null) where T : class;
+
+    /// <summary>
+    /// 使用显式列定义将对象集合导出为 Excel 内存流。
+    /// </summary>
+    public abstract MemoryStream CollectionToMemoryStream<T>(IEnumerable<T> items, IEnumerable<ExcelExportColumn<T>> columns,
+        string sheetsName = ExcelOptions.DefaultSheetName, string title = "");
 
     /// <summary>
     /// 数据表格转 Excel 内存流（推荐）
@@ -306,109 +218,6 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
     #endregion
 
     #region 共享方法实现
-
-    /// <summary>
-    /// 异步将Excel文件转换为DataTable
-    /// </summary>
-    public virtual async Task<DataTable?> ExcelToDataTableAsync(string filePath, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ImportFileAsync(
-            filePath,
-            stream => StreamToDataTableAsync(stream, sheetName, headerRowIndex, addEmptyRow, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 异步将Excel文件转换为对象列表
-    /// </summary>
-    public virtual async Task<List<T>?> ExcelToListAsync<T>(string filePath, string? sheetName = null, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default) where T : class, new()
-    {
-        return await ImportFileAsync(
-            filePath,
-            stream => StreamToListAsync<T>(stream, sheetName, headerRowIndex, addEmptyRow, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 异步将Excel文件转换为DataSet(所有工作表)
-    /// </summary>
-    public virtual async Task<DataSet?> ExcelToDataSetAsync(string filePath, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ImportFileAsync(
-            filePath,
-            stream => StreamToDataSetAsync(stream, headerRowIndex, addEmptyRow, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 异步将Excel文件转换为DataSet(指定工作表)
-    /// </summary>
-    public virtual async Task<DataSet?> ExcelToDataSetAsync(string filePath, IEnumerable<string>? sheetNames, int headerRowIndex = 0, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ImportFileAsync(
-            filePath,
-            stream => StreamToDataSetAsync(stream, sheetNames, headerRowIndex, addEmptyRow, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 异步将Excel文件转换为DataSet(所有工作表)，支持为每个工作表指定不同的表头行
-    /// </summary>
-    public virtual async Task<DataSet?> ExcelToDataSetAsync(string filePath, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ImportFileAsync(
-            filePath,
-            stream => StreamToDataSetAsync(stream, headerRowIndexSelector, addEmptyRow, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 异步将Excel文件转换为DataSet(指定工作表)，支持为每个工作表指定不同的表头行
-    /// </summary>
-    public virtual async Task<DataSet?> ExcelToDataSetAsync(string filePath, IEnumerable<string>? sheetNames, Func<string, int?> headerRowIndexSelector, bool addEmptyRow = false, CancellationToken cancellationToken = default)
-    {
-        return await ImportFileAsync(
-            filePath,
-            stream => StreamToDataSetAsync(stream, sheetNames, headerRowIndexSelector, addEmptyRow, cancellationToken),
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 异步将DataTable导出为Excel文件（推荐）
-    /// </summary>
-    public virtual async Task<string> DataTableToExcelAsync(DataTable dataTable, string fullFileName, string sheetsName = ExcelOptions.DefaultSheetName, string title = "",
-        Action<TWorksheet, DataColumnCollection, DataRowCollection>? action = null, Action<TWorksheet>? styleAction = null, CancellationToken cancellationToken = default)
-    {
-        using var ms = DataTableToMemoryStream(dataTable, sheetsName, title, action, styleAction);
-        if (ms == null)
-        {
-            Logger.LogError("转换DataTable到MemoryStream失败");
-            throw new InvalidOperationException("转换DataTable到MemoryStream失败");
-        }
-
-        await ms.ToFileAsync(fullFileName, cancellationToken).ConfigureAwait(false);
-        return fullFileName;
-    }
-
-    /// <summary>
-    /// 异步将对象集合导出为Excel文件（推荐）
-    /// </summary>
-#if NET5_0_OR_GREATER
-    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("This method flows through reflection-based collection export. For AOT/trimming scenarios, use the explicit-column export overloads in ExcelExtensions.")]
-#endif
-    public virtual async Task<string> CollectionToExcelAsync<T>(List<T> list, string fullFileName, string sheetsName = ExcelOptions.DefaultSheetName, string title = "",
-        Action<TWorksheet, PropertyInfo[]>? action = null, Action<TWorksheet>? styleAction = null, CancellationToken cancellationToken = default) where T : class
-    {
-        using var ms = CollectionToMemoryStream(list, sheetsName, title, action, styleAction);
-        if (ms == null)
-        {
-            Logger.LogError("转换对象列表到MemoryStream失败");
-            throw new InvalidOperationException("转换对象列表到MemoryStream失败");
-        }
-
-        await ms.ToFileAsync(fullFileName, cancellationToken).ConfigureAwait(false);
-        return fullFileName;
-    }
 
     /// <summary>
     /// 创建Excel模板
@@ -426,7 +235,7 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
         // 使用现有方法创建模板
         var result = CollectionToMemoryStream(list, type.Name, $"{type.Name} 模板");
 
-        return result ?? throw new InvalidOperationException($"创建 {type.Name} Excel模板失败");
+        return result ?? throw new InvalidOperationException($"Failed to create the Excel template for {type.Name}.");
     }
 
     #endregion
@@ -451,55 +260,136 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
         return ExcelValueConverter.ConvertToDbValue(value, isDateFormat);
     }
 
+    /// <summary>
+    /// 将用户数据规范化为各 Excel Provider 可一致写入的值。
+    /// </summary>
+    protected static ExcelCellValue NormalizeExcelCellValue(object? value, Type declaredType)
+    {
+        ArgumentNullException.ThrowIfNull(declaredType);
+
+        if (value is null or DBNull)
+        {
+            return new ExcelCellValue(ExcelCellValueKind.Empty, null);
+        }
+
+        var actualType = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+        if (actualType == typeof(object))
+        {
+            actualType = value.GetType();
+        }
+        else if (!actualType.IsInstanceOfType(value))
+        {
+            if (!TypeConverter.TryConvert(value, actualType, out var convertedValue))
+            {
+                throw new InvalidOperationException(
+                    $"The Excel cell value cannot be converted from {value.GetType().FullName} to {actualType.FullName}.");
+            }
+
+            value = convertedValue!;
+        }
+
+        if (actualType.IsEnum)
+        {
+            return new ExcelCellValue(ExcelCellValueKind.Text, ConvertToInvariantText(value));
+        }
+
+        return Type.GetTypeCode(actualType) switch
+        {
+            TypeCode.Boolean => new ExcelCellValue(ExcelCellValueKind.Boolean, (bool)value),
+            TypeCode.Byte or
+            TypeCode.SByte or
+            TypeCode.Int16 or
+            TypeCode.UInt16 or
+            TypeCode.Int32 or
+            TypeCode.UInt32 or
+            TypeCode.Int64 or
+            TypeCode.UInt64 => NormalizeInteger(Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture)),
+            TypeCode.Decimal or TypeCode.Double or TypeCode.Single => new ExcelCellValue(
+                ExcelCellValueKind.Decimal,
+                Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture)),
+            TypeCode.DateTime => new ExcelCellValue(ExcelCellValueKind.DateTime, (DateTime)value),
+            _ => new ExcelCellValue(ExcelCellValueKind.Text, ConvertToInvariantText(value))
+        };
+    }
+
+    private static ExcelCellValue NormalizeInteger(long value)
+    {
+        // 不能仅按位数判断：2^53 以上仍有一部分整数可由 double 精确表示。
+        var number = (double)value;
+        if (number < -(double)long.MinValue && (long)number == value)
+        {
+            return new ExcelCellValue(ExcelCellValueKind.Integer, value);
+        }
+
+        return new ExcelCellValue(ExcelCellValueKind.Text, ConvertToInvariantText(value));
+    }
+
+    /// <summary>
+    /// 判断 Excel 数字格式是否表示日期或时间。
+    /// </summary>
+    protected static bool IsDateCellFormat(string? numberFormat)
+    {
+        if (numberFormat is null || string.IsNullOrWhiteSpace(numberFormat))
+        {
+            return false;
+        }
+
+        for (var index = 0; index < numberFormat.Length; index++)
+        {
+            var character = numberFormat[index];
+            if (character == '"')
+            {
+                index++;
+                while (index < numberFormat.Length && numberFormat[index] != '"')
+                {
+                    index++;
+                }
+
+                continue;
+            }
+
+            if (character is '\\' or '_' or '*')
+            {
+                index++;
+                continue;
+            }
+
+            if (character == '[')
+            {
+                var closingBracket = numberFormat.IndexOf(']', index + 1);
+                if (closingBracket < 0)
+                {
+                    return false;
+                }
+
+                var bracketContent = numberFormat.Substring(index + 1, closingBracket - index - 1);
+                if (bracketContent.Length > 0 && bracketContent.All(value =>
+                        char.ToLowerInvariant(value) is 'h' or 'm' or 's'))
+                {
+                    return true;
+                }
+
+                index = closingBracket;
+                continue;
+            }
+
+            if (char.ToLowerInvariant(character) is 'y' or 'm' or 'd' or 'h' or 's')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string ConvertToInvariantText(object value)
+    {
+        return value is IFormattable formattable
+            ? formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty
+            : value.ToString() ?? string.Empty;
+    }
+
     #region 私有辅助方法
-
-    private async Task<TResult?> ImportFileAsync<TResult>(
-        string filePath,
-        Func<Stream, Task<TResult?>> importAsync,
-        CancellationToken cancellationToken)
-        where TResult : class
-    {
-        ArgumentNullException.ThrowIfNull(importAsync);
-
-        Logger.LogTrace("开始异步读取Excel文件: {FilePath}", filePath);
-
-        if (string.IsNullOrWhiteSpace(filePath))
-        {
-            Logger.LogWarning("文件路径为空");
-            return null;
-        }
-
-        if (!File.Exists(filePath))
-        {
-            Logger.LogWarning("文件不存在: {FilePath}", filePath);
-            return null;
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-#if NET5_0_OR_GREATER
-        await using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-#else
-        using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-#endif
-
-        return await importAsync(fileStream).ConfigureAwait(false);
-    }
-
-    private static async Task<TResult> ExecuteImportAsync<TResult>(CancellationToken cancellationToken, Func<TResult> import)
-    {
-        ArgumentNullException.ThrowIfNull(import);
-
-        return await Task.Run(() =>
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var result = import();
-
-            cancellationToken.ThrowIfCancellationRequested();
-            return result;
-        }, cancellationToken).ConfigureAwait(false);
-    }
 
     /// <summary>
     /// Copies a stream to a seekable memory stream while observing cancellation between reads.
@@ -526,61 +416,9 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
         return memoryStream;
     }
 
-    /// <summary>
-    /// 解析逗号分隔的工作表名称字符串
-    /// </summary>
-    /// <param name="sheetNames">工作表名称，多个用逗号分隔，如 "Sheet1,Sheet2"</param>
-    /// <returns>工作表名称集合，null表示所有工作表</returns>
-    private static IEnumerable<string>? ParseSheetNames(string? sheetNames)
-    {
-        if (sheetNames is null || string.IsNullOrWhiteSpace(sheetNames))
-        {
-            return null;
-        }
-
-        return sheetNames.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                        .Select(s => s.Trim());
-    }
-
     #endregion
 
     #region 兼容旧方法 - 提供与 NPOIHelper.ImportExcelToDs 相同的签名
-
-    /// <summary>
-    /// 将Excel文件转换为DataSet(兼容旧方法签名)
-    /// </summary>
-    /// <param name="strFileName">Excel文件完整路径</param>
-    /// <param name="strSheetNames">工作表名称，多个用逗号分隔，如 "Sheet1,Sheet2"。为null时读取所有工作表</param>
-    /// <param name="headerRowIndex">表头行索引，0表示第一行</param>
-    /// <returns>包含指定工作表数据的DataSet</returns>
-    /// <remarks>
-    /// 此方法提供与 NPOIHelper.ImportExcelToDs 完全兼容的签名，便于迁移旧代码。
-    /// 注意：此方法默认不包含空行(addEmptyRow=false)，与旧方法行为一致。
-    /// </remarks>
-    public virtual DataSet? ExcelToDataSet(string strFileName, string? strSheetNames, int headerRowIndex)
-    {
-        var sheetNames = ParseSheetNames(strSheetNames);
-        return ExcelToDataSet(strFileName, sheetNames, headerRowIndex, addEmptyRow: false);
-    }
-
-    /// <summary>
-    /// 异步将Excel文件转换为DataSet(兼容旧方法签名)
-    /// </summary>
-    /// <param name="strFileName">Excel文件完整路径</param>
-    /// <param name="strSheetNames">工作表名称，多个用逗号分隔，如 "Sheet1,Sheet2"。为null时读取所有工作表</param>
-    /// <param name="headerRowIndex">表头行索引，0表示第一行</param>
-    /// <param name="cancellationToken">取消令牌</param>
-    /// <returns>包含指定工作表数据的DataSet</returns>
-    /// <remarks>
-    /// 此方法提供与 NPOIHelper.ImportExcelToDs 完全兼容的异步版本。
-    /// 注意：此方法默认不包含空行(addEmptyRow=false)，与旧方法行为一致。
-    /// </remarks>
-    public virtual async Task<DataSet?> ExcelToDataSetAsync(string strFileName, string? strSheetNames, int headerRowIndex, CancellationToken cancellationToken = default)
-    {
-        var sheetNames = ParseSheetNames(strSheetNames);
-        return await ExcelToDataSetAsync(strFileName, sheetNames, headerRowIndex, addEmptyRow: false, cancellationToken)
-                     .ConfigureAwait(false);
-    }
 
     #endregion
 }

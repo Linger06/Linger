@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text;
 
 namespace Linger.FileSystem.Local;
@@ -6,10 +5,15 @@ namespace Linger.FileSystem.Local;
 /// <summary>
 /// 本地文件系统实现，提供对本地磁盘的文件操作支持。
 /// </summary>
-public class LocalFileSystem : FileSystemBase, ILocalFileSystem, IBatchFileSystemOperations
+public partial class LocalFileSystem : FileSystemBase, ILocalFileSystem
 {
     private readonly LocalFileSystemOptions _options;
     private readonly Encoding _defaultEncoding;
+    private readonly string _rootDirectoryFullPath;
+    private readonly string _rootDirectoryPrefix;
+    private readonly StringComparison _pathComparison = Path.DirectorySeparatorChar == '\\'
+        ? StringComparison.OrdinalIgnoreCase
+        : StringComparison.Ordinal;
 
     /// <summary>
     /// 获取根目录路径。
@@ -27,11 +31,15 @@ public class LocalFileSystem : FileSystemBase, ILocalFileSystem, IBatchFileSyste
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         RootDirectoryPath = options.RootDirectoryPath;
+        _rootDirectoryFullPath = Path.GetFullPath(RootDirectoryPath);
+        _rootDirectoryPrefix = _rootDirectoryFullPath.EndsWith(Path.DirectorySeparatorChar)
+            ? _rootDirectoryFullPath
+            : _rootDirectoryFullPath + Path.DirectorySeparatorChar;
         _defaultEncoding = _options.TextEncoding;
 
         // 确保根目录存在
-        Directory.CreateDirectory(RootDirectoryPath);
-        Logger.LogDebug("LocalFileSystem initialized with root path: {RootPath}", RootDirectoryPath);
+        Directory.CreateDirectory(_rootDirectoryFullPath);
+        Logger.LogDebug("LocalFileSystem initialized with root path: {RootPath}", _rootDirectoryFullPath);
     }
 
     /// <summary>
@@ -51,398 +59,103 @@ public class LocalFileSystem : FileSystemBase, ILocalFileSystem, IBatchFileSyste
 
     // 这是本地文件系统，所以IsRemoteFileSystem保持为false (默认)
 
-    /// <summary>
-    /// 检查根目录是否存在
-    /// </summary>
-    public bool Exists()
+    public bool FileExists(string filePath)
     {
-        return PathExtensions.Exists(RootDirectoryPath, false);
-    }
-
-    /// <summary>
-    /// 异步检查根目录是否存在
-    /// </summary>
-    public Task<bool> ExistsAsync(CancellationToken cancellationToken = default)
-    {
-        return DirectoryExistsAsync(RootDirectoryPath, cancellationToken);
-    }
-
-    /// <summary>
-    /// 如果根目录不存在则创建它
-    /// </summary>
-    public void CreateIfNotExists()
-    {
-        if (!PathExtensions.Exists(RootDirectoryPath, false))
-        {
-            Directory.CreateDirectory(RootDirectoryPath);
-        }
-    }
-
-    /// <summary>
-    /// 异步创建根目录（如果不存在）
-    /// </summary>
-    public Task CreateIfNotExistsAsync(CancellationToken cancellationToken = default)
-    {
-        return CreateDirectoryIfNotExistsAsync(RootDirectoryPath, cancellationToken);
-    }
-
-    public override Task<bool> FileExistsAsync(string filePath, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
         var realPath = GetRealPath(filePath);
-        return Task.FromResult(PathExtensions.Exists(realPath, true));
+        return PathExtensions.Exists(realPath, true);
     }
 
-    public override Task<bool> DirectoryExistsAsync(string directoryPath, CancellationToken cancellationToken = default)
+    public bool DirectoryExists(string directoryPath)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var realPath = GetRealPath(directoryPath);
-        return Task.FromResult(PathExtensions.Exists(realPath, false));
+        return PathExtensions.Exists(realPath, false);
     }
 
-    public override Task CreateDirectoryIfNotExistsAsync(string directoryPath, CancellationToken cancellationToken = default)
+    public void CreateDirectoryIfNotExists(string directoryPath)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var realPath = GetRealPath(directoryPath);
         Directory.CreateDirectory(realPath);
-        return Task.CompletedTask;
     }
 
-    public override Task DeleteFileIfExistsAsync(string filePath, CancellationToken cancellationToken = default)
+    public void DeleteFileIfExists(string filePath)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var realPath = GetRealPath(filePath);
         FileHelper.DeleteFileIfExists(realPath);
-        return Task.CompletedTask;
     }
 
-    [Obsolete("This named upload overload will be removed in 2.0.0. Use UploadWithNamingAsync instead. See the migration guide in the Linger repository for guidance.")]
-    public async Task<UploadedInfo> UploadAsync(
-        Stream inputStream,
-        string sourceFileName,
-        string containerName = "",
-        string destPath = "",
-        NamingRule? namingRule = null,
-        bool? overwrite = null,
-        bool? useSequencedName = null,
-        CancellationToken cancellationToken = default)
+    private void TryDeleteFile(string filePath)
     {
-        ArgumentNullException.ThrowIfNull(inputStream);
-        ArgumentException.ThrowIfNullOrEmpty(sourceFileName);
-
-        Logger.LogDebug("Starting upload: {FileName} to container: {Container}, path: {Path}", sourceFileName, containerName, destPath);
-
-        // 使用传入的值或默认值
-        var effectiveNamingRule = namingRule ?? _options.DefaultNamingRule;
-        var effectiveOverwrite = overwrite ?? _options.DefaultOverwrite;
-        var effectiveUseSequencedName = useSequencedName ?? _options.DefaultUseSequencedName;
-
-        var result = await RetryHelper.ExecuteAsync(
-            async operationCancellationToken => await UploadInternalAsync(
-                inputStream,
-                sourceFileName,
-                containerName,
-                destPath,
-                effectiveNamingRule,
-                effectiveOverwrite,
-                effectiveUseSequencedName,
-                operationCancellationToken).ConfigureAwait(false),
-            "文件上传",
-            ex => ex is not DuplicateFileException,
-            cancellationToken: cancellationToken).ConfigureAwait(false); // 文件重复异常不重试
-
-        Logger.LogInformation("Upload completed: {FileName} -> {NewFileName}, Size: {Size}", sourceFileName, result.NewFileName ?? string.Empty, result.FileSize);
-        return result;
-    }
-
-    private async Task<UploadedInfo> UploadInternalAsync(
-        Stream inputStream,
-        string sourceFileName,
-        string containerName,
-        string destPath,
-        NamingRule namingRule = NamingRule.Md5,
-        bool overwrite = false,
-        bool useSequencedName = true,
-        CancellationToken cancellationToken = default)
-    {
-        // 优化: 使用流式处理 + 增量哈希计算，避免将整个文件加载到内存
-        // 1. 对于 Md5 命名规则，需要先计算哈希才能确定文件名
-        // 2. 对于其他命名规则，可以直接流式写入
-
-        string sourceHashData;
-        long totalBytes = 0;
-        string? filePath = null;
-        string? relativeFilePath = null;
-
-        switch (namingRule)
+        try
         {
-            case NamingRule.Md5:
-                {
-                    // Md5 命名需要先计算哈希，但使用流式处理减少内存占用
-                    using var md5 = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.MD5);
-                    var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(_options.UploadBufferSize);
+            FileHelper.DeleteFileIfExists(filePath);
+        }
+        catch (IOException ex)
+        {
+            Logger.LogWarning(ex, "Failed to clean up file: {FilePath}", filePath);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Logger.LogWarning(ex, "Failed to clean up file: {FilePath}", filePath);
+        }
+    }
 
-                    // 临时文件路径，用于先写入数据
-                    var tempPath = Path.Combine(Path.GetTempPath(), $"upload_{Guid.NewGuid():N}.tmp");
-
-                    try
-                    {
-                        var tempFileStream = File.Create(tempPath);
-#if NET8_0_OR_GREATER
-                        await using (tempFileStream.ConfigureAwait(false))
-#else
-                        using (tempFileStream)
-#endif
-                        {
-                            int bytesRead;
-#if NET8_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-                            while ((bytesRead = await inputStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
-                            {
-                                // 同时写入临时文件和更新哈希
-                                await tempFileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
-#else
-                            while ((bytesRead = await inputStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
-                            {
-                                // 同时写入临时文件和更新哈希
-                                await tempFileStream.WriteAsync(buffer, 0, bytesRead, cancellationToken).ConfigureAwait(false);
-#endif
-                                md5.AppendData(buffer, 0, bytesRead);
-                                totalBytes += bytesRead;
-                            }
-                        }
-
-                        // 获取哈希值
-                        sourceHashData = md5.GetHashAndReset().ToMd5HashCode();
-
-                        // 使用哈希值生成文件路径
-                        var fileNameWithoutExtension = Path.GetFileNameWithoutExtension(sourceFileName).Replace(" ", string.Empty);
-                        var fileExtension = Path.GetExtension(sourceFileName);
-                        var fileName = $"{fileNameWithoutExtension}-{sourceHashData}{fileExtension}";
-                        filePath = Path.Combine(containerName, destPath, fileName);
-                        relativeFilePath = Path.Combine(RootDirectoryPath, filePath);
-
-                        // 确保目录存在
-                        CreateParentDirectory(relativeFilePath);
-
-                        // 对于 MD5 命名，目标文件名是确定的：不允许覆盖时直接按重复文件处理
-                        if (!overwrite && File.Exists(relativeFilePath))
-                        {
-                            throw new DuplicateFileException();
-                        }
-
-                        // 将临时文件移动到最终位置
-#if NET5_0_OR_GREATER
-                        try
-                        {
-                            File.Move(tempPath, relativeFilePath, overwrite);
-                        }
-                        catch (IOException) when (!overwrite && File.Exists(relativeFilePath))
-                        {
-                            throw new DuplicateFileException();
-                        }
-#else
-                        if (overwrite && File.Exists(relativeFilePath))
-                        {
-                            File.Delete(relativeFilePath);
-                        }
-                        try
-                        {
-                            File.Move(tempPath, relativeFilePath);
-                        }
-                        catch (IOException) when (!overwrite && File.Exists(relativeFilePath))
-                        {
-                            throw new DuplicateFileException();
-                        }
-#endif
-                    }
-                    finally
-                    {
-                        System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
-
-                        // 确保临时文件在异常时被清理
-                        try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* 忽略清理失败 */ }
-                    }
-                    break;
-                }
-
-            case NamingRule.Uuid:
-            case NamingRule.Normal:
-                {
-                    // Uuid 和 Normal 命名规则：可以直接流式写入目标文件
-                    var fileExtension = Path.GetExtension(sourceFileName);
-
-                    if (namingRule == NamingRule.Uuid)
-                    {
-                        filePath = GenerateUuidBasedPath(containerName, destPath, fileExtension);
-                    }
-                    else // NamingRule.Normal
-                    {
-                        var basePath = Path.Combine(containerName, destPath);
-                        filePath = GetDestFilePath(basePath, sourceFileName, overwrite, useSequencedName, RootDirectoryPath);
-                    }
-
-                    relativeFilePath = Path.Combine(RootDirectoryPath, filePath);
-
-                    // 确保目录存在
-                    CreateParentDirectory(relativeFilePath);
-
-                    using var md5 = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.MD5);
-                    var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(_options.UploadBufferSize);
-
-                    try
-                    {
-                        var fileStream = File.Create(relativeFilePath);
-#if NET8_0_OR_GREATER
-                        await using (fileStream.ConfigureAwait(false))
-#else
-                        using (fileStream)
-#endif
-                        {
-                            int bytesRead;
-#if NET8_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
-                            while ((bytesRead = await inputStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
-                            {
-                                // 同时写入文件和更新哈希
-                                await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
-#else
-                            while ((bytesRead = await inputStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
-                            {
-                                // 同时写入文件和更新哈希
-                                await fileStream.WriteAsync(buffer, 0, bytesRead, cancellationToken).ConfigureAwait(false);
-#endif
-                                md5.AppendData(buffer, 0, bytesRead);
-                                totalBytes += bytesRead;
-                            }
-                        }
-
-                        // 获取哈希值用于验证
-                        sourceHashData = md5.GetHashAndReset().ToMd5HashCode();
-                    }
-                    finally
-                    {
-                        System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
-                    }
-                    break;
-                }
-
-            default:
-                throw new ArgumentOutOfRangeException(nameof(namingRule), namingRule, "不支持的命名规则");
+    private async Task CopyFileAtomicallyAsync(
+        string sourcePath,
+        string destinationPath,
+        bool overwrite,
+        int bufferSize,
+        CancellationToken cancellationToken)
+    {
+        if (!overwrite && File.Exists(destinationPath))
+        {
+            throw new DuplicateFileException(destinationPath);
         }
 
-        // 验证文件完整性（可选，配置项控制是否需要重新读取文件验证）
-        var fileInfo = new FileInfo(relativeFilePath);
+        CreateParentDirectory(destinationPath);
+        var directory = Path.GetDirectoryName(destinationPath)!;
+        var tempPath = Path.Combine(directory, $".download-{Guid.NewGuid():N}.tmp");
 
-        if (_options.ValidationLevel != FileValidationLevel.None)
+        try
         {
-            // 根据验证级别进行校验
-#if NET8_0_OR_GREATER
-            await ValidateFileAsync(fileInfo, sourceHashData, totalBytes).ConfigureAwait(false);
-#else
-            ValidateFile(fileInfo, sourceHashData, totalBytes);
-#endif
-        }
-
-        // 构建上传信息
-        return new UploadedInfo
-        {
-            HashData = sourceHashData,
-            FileName = sourceFileName,
-            NewFileName = fileInfo.Name,
-            FilePath = filePath,
-            RelativeFilePath = relativeFilePath,
-            FullFilePath = fileInfo.FullName,
-            FileSize = totalBytes.FormatFileSize(),
-            Length = fileInfo.Length
-        };
-    }
-
-    private
-#if NET8_0_OR_GREATER
-       async Task ValidateFileAsync
-#else
-        void ValidateFile
-#endif
-     // 根据配置的验证级别进行文件验证
-     (FileInfo fileInfo, string sourceHashData, long expectedSize)
-    {
-        if (_options.ValidationLevel == FileValidationLevel.None)
-            return;
-
-        // 验证文件大小（SizeOnly 和 Full 都会执行）
-        if (expectedSize > 0)
-        {
-            fileInfo.Refresh(); // 确保获取最新的文件信息
-            if (fileInfo.Length != expectedSize)
+            using (var sourceStream = new FileStream(
+                       sourcePath,
+                       FileMode.Open,
+                       FileAccess.Read,
+                       FileShare.Read,
+                       bufferSize,
+                       FileOptions.Asynchronous | FileOptions.SequentialScan))
+            using (var destinationStream = new FileStream(
+                       tempPath,
+                       FileMode.CreateNew,
+                       FileAccess.Write,
+                       FileShare.None,
+                       bufferSize,
+                       FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                var ex = new InvalidOperationException($"File validation failed: Size mismatch for {fileInfo.FullName}. Expected: {expectedSize}, Actual: {fileInfo.Length}");
-
-                if (_options.CleanupOnValidationFailure)
-                {
-                    try { File.Delete(fileInfo.FullName); } catch { /* 忽略清理失败 */ }
-                }
-
-                throw ex;
+                await sourceStream.CopyToAsync(destinationStream, bufferSize, cancellationToken).ConfigureAwait(false);
+                await destinationStream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
+
+            MoveUploadedFile(tempPath, destinationPath, overwrite);
         }
-
-        // 如果是 SizeOnly，不需要验证 MD5
-        if (_options.ValidationLevel == FileValidationLevel.SizeOnly)
-            return;
-
-        // Full 级别：验证文件 MD5
-        var stream = fileInfo.OpenRead();
-
-#if NET8_0_OR_GREATER
-        await using (stream.ConfigureAwait(false))
-#else
-        using (stream)
-#endif
+        finally
         {
-            var uploadedFileHash = stream.ComputeHashMd5();
-            if (uploadedFileHash != sourceHashData)
-            {
-                var ex = new InvalidOperationException($"File validation failed: MD5 hash mismatch for {fileInfo.FullName}");
-
-                if (_options.CleanupOnValidationFailure)
-                {
-                    try { File.Delete(fileInfo.FullName); } catch { /* 忽略清理失败 */ }
-                }
-
-                throw ex;
-            }
+            TryDeleteFile(tempPath);
         }
     }
 
-    [Obsolete("This named upload overload will be removed in 2.0.0. Use UploadFileWithNamingAsync instead. See the migration guide in the Linger repository for guidance.")]
-    public async Task<UploadedInfo> UploadAsync(string sourceFilePathName, string containerName, string destPath = "", NamingRule namingRule = NamingRule.Md5, bool overwrite = false, bool useSequencedName = true)
+    private static void MoveUploadedFile(string sourcePath, string destinationPath, bool overwrite)
     {
-        var fileInfo = new FileInfo(sourceFilePathName);
-        var fileStream = fileInfo.OpenRead();
-
-#if NET8_0_OR_GREATER
-        await using (fileStream.ConfigureAwait(false))
-#else
-        using (fileStream)
-#endif
-        {
-            return await UploadAsync(fileStream, fileInfo.Name, containerName, destPath, namingRule, overwrite, useSequencedName).ConfigureAwait(false);
-        }
+        CreateParentDirectory(destinationPath);
+        CommitTemporaryFile(sourcePath, destinationPath, overwrite);
     }
 
-    /// <summary>
-    /// 生成基于UUID的文件路径
-    /// </summary>
-    private string GenerateUuidBasedPath(string containerName, string destPath, string fileExtension)
+    private static void CreateParentDirectory(string filePath)
     {
-        while (true)
+        string? directoryPath = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrEmpty(directoryPath))
         {
-            var fileName = $"{Guid.NewGuid():N}{fileExtension}";
-            var fullPath = Path.Combine(RootDirectoryPath, containerName, destPath, fileName);
-
-            if (!File.Exists(fullPath))
-            {
-                return Path.Combine(containerName, destPath, fileName);
-            }
+            Directory.CreateDirectory(directoryPath);
         }
     }
 
@@ -482,15 +195,6 @@ public class LocalFileSystem : FileSystemBase, ILocalFileSystem, IBatchFileSyste
     /// // 如果document.pdf存在，抛出 DuplicateFileException
     /// </code>
     /// </example>
-    private static void CreateParentDirectory(string filePath)
-    {
-        string? directoryPath = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(directoryPath))
-        {
-            Directory.CreateDirectory(directoryPath);
-        }
-    }
-
     private static string GetDestFilePath(string destPath, string destFileName, bool overwrite, bool useSequencedName, string destRootPath = "")
     {
         // 如果允许覆盖，直接返回目标路径
@@ -534,184 +238,6 @@ public class LocalFileSystem : FileSystemBase, ILocalFileSystem, IBatchFileSyste
     }
 
     /// <summary>
-    /// 异步下载文件到当前工作目录下的指定文件名
-    /// </summary>
-    /// <param name="sourceFilePath">源文件的相对路径（相对于 RootDirectoryPath）或绝对路径</param>
-    /// <param name="localDestinationPath">目标文件名（仅文件名，不包含路径）。文件将保存到当前工作目录</param>
-    /// <param name="overwrite">是否覆盖已存在的同名文件。默认为 false</param>
-    /// <param name="useSequencedName">当目标文件已存在且不允许覆盖时，是否使用序号命名（如 file[1].txt）。默认为 true</param>
-    /// <returns>返回实际下载后的文件完整路径</returns>
-    /// <exception cref="ArgumentNullException">当 <paramref name="sourceFilePath"/> 或 <paramref name="localDestinationPath"/> 为 null 或空字符串时抛出</exception>
-    /// <exception cref="FileNotFoundException">当源文件不存在时抛出</exception>
-    /// <exception cref="DuplicateFileException">当目标文件已存在且 <paramref name="overwrite"/> 为 false 且 <paramref name="useSequencedName"/> 为 false 时抛出</exception>
-    /// <remarks>
-    /// <para>此方法会自动处理文件名冲突：</para>
-    /// <list type="bullet">
-    /// <item><description>如果 <paramref name="overwrite"/> 为 true，直接覆盖现有文件</description></item>
-    /// <item><description>如果 <paramref name="overwrite"/> 为 false 且 <paramref name="useSequencedName"/> 为 true，会生成序号文件名（如 file[1].txt, file[2].txt）</description></item>
-    /// <item><description>如果 <paramref name="overwrite"/> 为 false 且 <paramref name="useSequencedName"/> 为 false，会抛出 <see cref="DuplicateFileException"/> 异常</description></item>
-    /// </list>
-    /// <para>方法内部使用 <see cref="RetryHelper"/> 进行重试，确保操作的可靠性。</para>
-    /// </remarks>
-    /// <example>
-    /// <code>
-    /// // 下载文件到当前目录，如果存在则使用序号命名
-    /// var actualPath = await fileSystem.DownloadAsync("uploads/document.pdf", "document.pdf");
-    ///
-    /// // 下载文件并直接覆盖同名文件
-    /// var actualPath = await fileSystem.DownloadAsync("uploads/document.pdf", "document.pdf", overwrite: true);
-    ///
-    /// // 下载文件，如果存在同名文件则抛出异常
-    /// var actualPath = await fileSystem.DownloadAsync("uploads/document.pdf", "document.pdf",
-    ///     overwrite: false, useSequencedName: false);
-    /// </code>
-    /// </example>
-    public async Task<string> DownloadAsync(string sourceFilePath, string localDestinationPath, bool overwrite = false, bool useSequencedName = true, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(sourceFilePath);
-        ArgumentException.ThrowIfNullOrEmpty(localDestinationPath);
-
-        Logger.LogDebug("Starting download: {Source} -> {Destination}", sourceFilePath, localDestinationPath);
-
-        return await RetryHelper.ExecuteAsync(
-            async operationCancellationToken =>
-            {
-                var realSourcePath = GetRealPath(sourceFilePath);
-                if (!File.Exists(realSourcePath))
-                {
-                    throw new FileNotFoundException("源文件不存在", realSourcePath);
-                }
-
-                var destFilePath = await GetUniqueDestFilePathAsync(
-                    localDestinationPath,
-                    overwrite,
-                    useSequencedName,
-                    operationCancellationToken).ConfigureAwait(false);
-
-                var sourceStream = File.OpenRead(realSourcePath);
-                var destStream = File.Create(destFilePath);
-
-#if NET8_0_OR_GREATER
-                await using (sourceStream.ConfigureAwait(false))
-                await using (destStream.ConfigureAwait(false))
-#else
-                using (sourceStream)
-                using (destStream)
-#endif
-                {
-                    await sourceStream.CopyToAsync(destStream, _options.DownloadBufferSize, operationCancellationToken).ConfigureAwait(false);
-                }
-                return destFilePath;
-            },
-            "文件下载",
-            ex => !(ex is FileNotFoundException || ex is DuplicateFileException),
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-    }
-
-    /// <summary>
-    /// 下载文件到指定的流（内部实现）
-    /// </summary>
-    /// <param name="filePath">源文件路径</param>
-    /// <param name="destStream">目标流</param>
-    /// <param name="cancellationToken">取消令牌</param>
-    /// <returns>完成任务</returns>
-    /// <exception cref="ArgumentNullException">文件路径为空时抛出</exception>
-    /// <exception cref="ArgumentNullException">目标流为空时抛出</exception>
-    /// <exception cref="FileNotFoundException">源文件不存在时抛出</exception>
-    private async Task DownloadToStreamInternalAsync(string filePath, Stream destStream, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(filePath);
-        ArgumentNullException.ThrowIfNull(destStream);
-
-        var sourceFilePath = GetRealPath(filePath);
-        if (!File.Exists(sourceFilePath))
-        {
-            throw new FileNotFoundException("Source file not found", sourceFilePath);
-        }
-
-        var sourceStream = File.OpenRead(sourceFilePath);
-
-#if NET8_0_OR_GREATER
-        await using (sourceStream.ConfigureAwait(false))
-#else
-        using (sourceStream)
-#endif
-        {
-            sourceStream.Position = 0;
-            await sourceStream.CopyToAsync(destStream, _options.DownloadBufferSize, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// 异步获取唯一的目标文件路径（确保目录存在）
-    /// </summary>
-    /// <param name="destFileName">目标文件名（可以包含相对路径）</param>
-    /// <param name="overwrite">是否允许覆盖已存在的文件</param>
-    /// <param name="useSequencedName">当文件已存在且不允许覆盖时，是否使用序号命名（如 file[1].txt）</param>
-    /// <returns>返回唯一的目标文件路径，如果需要会自动生成序号</returns>
-    /// <exception cref="DuplicateFileException">当文件已存在且不允许覆盖和序号命名时抛出</exception>
-    /// <remarks>
-    /// <para>此方法是 <see cref="GetDestFilePath(string, string, bool, bool, string)"/> 的异步包装版本，提供以下额外功能：</para>
-    /// <list type="bullet">
-    /// <item><description>自动创建目标目录（如果不存在）</description></item>
-    /// <item><description>支持相对路径的文件名参数</description></item>
-    /// <item><description>异步操作，避免阻塞UI线程</description></item>
-    /// </list>
-    /// <para>处理逻辑：</para>
-    /// <list type="number">
-    /// <item><description>调用 <see cref="GetDestFilePath(string, string, bool, bool, string)"/> 获取唯一路径</description></item>
-    /// <item><description>提取目标路径中的目录部分</description></item>
-    /// <item><description>如果目录不存在，异步创建目录</description></item>
-    /// <item><description>返回最终的文件路径</description></item>
-    /// </list>
-    /// <para>此方法主要用于下载操作，确保目标文件可以被成功创建。</para>
-    /// </remarks>
-    /// <example>
-    /// <code>
-    /// // 基本使用 - 仅文件名
-    /// var path1 = await GetUniqueDestFilePathAsync("document.pdf", false, true);
-    /// // 如果document.pdf存在，可能返回: "document[1].pdf"
-    ///
-    /// // 包含相对路径的文件名
-    /// var path2 = await GetUniqueDestFilePathAsync("downloads\\document.pdf", false, true);
-    /// // 会自动创建downloads目录，如果文件存在可能返回: "downloads\\document[1].pdf"
-    ///
-    /// // 允许覆盖的情况
-    /// var path3 = await GetUniqueDestFilePathAsync("temp\\file.txt", true, false);
-    /// // 返回: "temp\\file.txt"，会创建temp目录并允许覆盖
-    ///
-    /// // 严格模式
-    /// try
-    /// {
-    ///     var path4 = await GetUniqueDestFilePathAsync("existing.txt", false, false);
-    /// }
-    /// catch (DuplicateFileException)
-    /// {
-    ///     // 如果existing.txt已存在，会抛出此异常
-    /// }
-    /// </code>
-    /// </example>
-    private async Task<string> GetUniqueDestFilePathAsync(string destFileName, bool overwrite, bool useSequencedName, CancellationToken cancellationToken = default)
-    {
-        // 调用静态方法获取唯一的文件路径
-        // 使用空字符串作为destPath，因为destFileName可能已包含相对路径
-        var destFilePath = GetDestFilePath(string.Empty, destFileName, overwrite, useSequencedName);
-
-        // 提取路径中的目录部分，为后续的目录创建做准备
-        var directory = Path.GetDirectoryName(destFilePath);
-
-        // 如果存在目录路径且目录不存在，则异步创建目录
-        if (!string.IsNullOrEmpty(directory))
-        {
-            await CreateDirectoryIfNotExistsAsync(directory, cancellationToken).ConfigureAwait(false);
-        }
-
-        // 返回已确保目录存在的唯一文件路径
-        return destFilePath;
-    }
-
-    /// <summary>
     /// 得到 带有 RootDirectoryPath 的路径
     /// </summary>
     /// <param name="filePath">相对或绝对文件路径</param>
@@ -719,27 +245,49 @@ public class LocalFileSystem : FileSystemBase, ILocalFileSystem, IBatchFileSyste
     /// <exception cref="ArgumentException">当路径试图走出根目录时抛出</exception>
     public string GetRealPath(string filePath)
     {
-        if (filePath.StartsWith(RootDirectoryPath))
-        {
-            return filePath;
-        }
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
 
-        filePath = Path.Combine(RootDirectoryPath, filePath);
+        var fullPath = Path.GetFullPath(Path.Combine(_rootDirectoryFullPath, filePath));
+        var isRoot = string.Equals(fullPath, _rootDirectoryFullPath, _pathComparison);
 
         // 防止路径穿越攻击（如 "../../etc/passwd"）
-        var fullPath = Path.GetFullPath(filePath);
-        var rootFull = Path.GetFullPath(RootDirectoryPath + Path.DirectorySeparatorChar);
-        if (!fullPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+        if (!isRoot && !fullPath.StartsWith(_rootDirectoryPrefix, _pathComparison))
         {
             throw new ArgumentException($"Path traversal detected. The path '{filePath}' is outside the root directory.", nameof(filePath));
         }
 
-        return filePath;
+        ThrowIfPathContainsReparsePoint(fullPath);
+
+        return fullPath;
     }
 
-    public override Task<Stream> OpenReadAsync(string filePath, CancellationToken cancellationToken = default)
+    private void ThrowIfPathContainsReparsePoint(string fullPath)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (string.Equals(fullPath, _rootDirectoryFullPath, _pathComparison))
+        {
+            return;
+        }
+
+        // GetRealPath 已验证 fullPath 位于根目录之下，因此可以直接截取相对部分。
+        var relativePath = fullPath.Substring(_rootDirectoryPrefix.Length);
+        var currentPath = _rootDirectoryFullPath;
+        foreach (var segment in relativePath.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            currentPath = Path.Combine(currentPath, segment);
+            if (!File.Exists(currentPath) && !Directory.Exists(currentPath))
+            {
+                break;
+            }
+
+            if ((File.GetAttributes(currentPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new IOException($"Access through reparse points is not supported: {currentPath}");
+            }
+        }
+    }
+
+    public Stream OpenRead(string filePath)
+    {
         var realPath = GetRealPath(filePath);
 
         if (!File.Exists(realPath))
@@ -759,12 +307,11 @@ public class LocalFileSystem : FileSystemBase, ILocalFileSystem, IBatchFileSyste
         var stream = new FileStream(realPath, FileMode.Open, FileAccess.Read, FileShare.Read, _options.DownloadBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
 #endif
 
-        return Task.FromResult<Stream>(stream);
+        return stream;
     }
 
-    public override Task<Stream> OpenWriteAsync(string filePath, bool overwrite = false, CancellationToken cancellationToken = default)
+    public Stream OpenWrite(string filePath, bool overwrite = false)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var realPath = GetRealPath(filePath);
         CreateParentDirectory(realPath);
 
@@ -785,503 +332,89 @@ public class LocalFileSystem : FileSystemBase, ILocalFileSystem, IBatchFileSyste
         var stream = new FileStream(realPath, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write, FileShare.None, _options.UploadBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
 #endif
 
-        return Task.FromResult<Stream>(stream);
+        return stream;
     }
 
-    public override async Task<StreamReader> GetReaderAsync(string filePath, Encoding? encoding = null, CancellationToken cancellationToken = default)
+    public StreamReader GetReader(string filePath, Encoding? encoding = null)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var stream = await OpenReadAsync(filePath, cancellationToken).ConfigureAwait(false);
+        var stream = OpenRead(filePath);
         return new StreamReader(stream, encoding ?? _defaultEncoding, true, _options.DownloadBufferSize, false);
     }
 
-    public override async Task<StreamWriter> GetWriterAsync(string filePath, bool overwrite = false, Encoding? encoding = null, CancellationToken cancellationToken = default)
+    public StreamWriter GetWriter(string filePath, bool overwrite = false, Encoding? encoding = null)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var stream = await OpenWriteAsync(filePath, overwrite, cancellationToken).ConfigureAwait(false);
+        var stream = OpenWrite(filePath, overwrite);
         return new StreamWriter(stream, encoding ?? _defaultEncoding, _options.UploadBufferSize, false);
     }
 
-    public override Task<bool> IsDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
+    public long? GetFileSize(string filePath)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var realPath = GetRealPath(directoryPath);
-        return Task.FromResult(PathExtensions.Exists(realPath, false));
-    }
-
-    public override Task<long?> GetFileSizeAsync(string filePath, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
         var realPath = GetRealPath(filePath);
 
         if (!File.Exists(realPath))
         {
-            return Task.FromResult<long?>(null);
+            return null;
         }
 
         var fileInfo = new FileInfo(realPath);
-        return Task.FromResult<long?>(fileInfo.Length);
+        return fileInfo.Length;
     }
 
-    public override async Task<FileOperationResult> UploadAsync(Stream inputStream, string destinationFilePath, bool overwrite = false, CancellationToken cancellationToken = default)
+    public FileOperationResult Delete(string filePath)
     {
-        try
+        var realPath = GetRealPath(filePath);
+        if (File.Exists(realPath))
         {
-            // 分离路径和文件名
-            var destinationPath = Path.GetDirectoryName(destinationFilePath) ?? string.Empty;
-            var fileName = Path.GetFileName(destinationFilePath);
+            File.Delete(realPath);
+        }
 
-            var uploadedInfo = await UploadAsync(
-                inputStream,
-                fileName,
-                string.Empty,
-                destinationPath,
-                _options.DefaultNamingRule,
-                overwrite,
-                !overwrite,
-                cancellationToken).ConfigureAwait(false);
-
-            return FileOperationResult.CreateSuccess(
-                uploadedInfo.FilePath,
-                uploadedInfo.FullFilePath,
-                uploadedInfo.Length,
-                uploadedInfo.HashData);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            return FileOperationResult.CreateFailure($"上传文件失败: {ex.Message}", ex);
-        }
+        return FileOperationResult.CreateSuccess(filePath);
     }
 
-    public override async Task<FileOperationResult> UploadFileAsync(string localFilePath, string destinationFilePath, bool overwrite = false, CancellationToken cancellationToken = default)
+    private static bool IsRetryableLocalFileOperationException(Exception exception)
     {
-        try
-        {
-            if (!File.Exists(localFilePath))
-            {
-                return FileOperationResult.CreateFailure($"本地文件不存在: {localFilePath}");
-            }
-
-            using var fileStream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            return await UploadAsync(fileStream, destinationFilePath, overwrite, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            return FileOperationResult.CreateFailure($"上传文件失败: {ex.Message}", ex);
-        }
-    }
-
-    public override async Task<FileOperationResult> DownloadToStreamAsync(string remoteFilePath, Stream outputStream, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            await DownloadToStreamInternalAsync(remoteFilePath, outputStream, cancellationToken).ConfigureAwait(false);
-            return FileOperationResult.CreateSuccess();
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            return FileOperationResult.CreateFailure($"下载文件到流失败: {ex.Message}", ex);
-        }
-    }
-
-    public override async Task<FileOperationResult> DownloadFileAsync(string remoteFilePath, string localDestinationPath, bool overwrite = false, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            localDestinationPath = await DownloadAsync(remoteFilePath, localDestinationPath, overwrite, false, cancellationToken).ConfigureAwait(false);
-            var fileInfo = new FileInfo(localDestinationPath);
-            return FileOperationResult.CreateSuccess(remoteFilePath, localDestinationPath, fileInfo.Length);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            return FileOperationResult.CreateFailure($"下载文件失败: {ex.Message}", ex);
-        }
-    }
-
-    public override Task<FileOperationResult> DeleteAsync(string filePath, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var realPath = GetRealPath(filePath);
-            if (File.Exists(realPath))
-            {
-                File.Delete(realPath);
-            }
-            return Task.FromResult(FileOperationResult.CreateSuccess(filePath));
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            return Task.FromResult(FileOperationResult.CreateFailure($"删除文件失败: {ex.Message}", ex));
-        }
-    }
-
-    #region 批量操作
-
-    /// <summary>
-    /// 批量“上传”本地文件到目标目录（本地实现为拷贝到目标目录）
-    /// </summary>
-    /// <example>
-    /// <code>
-    /// var fs = new LocalFileSystem(new LocalFileSystemOptions { RootDirectoryPath = "/data" });
-    /// var files = new[] { "C:/input/a.txt", "C:/input/b.txt" };
-    /// var result = await fs.UploadFilesAsync(files, "uploads", overwrite: true);
-    /// Console.WriteLine($"成功 {result.SuccessCount}, 失败 {result.FailureCount}");
-    /// </code>
-    /// </example>
-    public async Task<BatchOperationResult> UploadFilesAsync(
-        IEnumerable<string> localFilePaths,
-        string remoteDirectory,
-        bool overwrite = false,
-        IProgress<BatchProgress>? progress = null,
-        CancellationToken cancellationToken = default)
-    {
-        var paths = localFilePaths?.ToList() ?? [];
-        if (paths.Count == 0)
-        {
-            return BatchOperationResult.Empty;
-        }
-
-        var destDir = GetRealPath(remoteDirectory);
-        Directory.CreateDirectory(destDir);
-
-        var succeeded = new ConcurrentBag<string>();
-        var failed = new ConcurrentBag<BatchOperationFailure>();
-        var total = paths.Count;
-        var completed = 0;
-
-        if (_options.MaxDegreeOfParallelism > 1)
-        {
-            using var semaphore = new SemaphoreSlim(_options.MaxDegreeOfParallelism, _options.MaxDegreeOfParallelism);
-            var tasks = paths.Select(async sourcePath =>
-            {
-                await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    if (!File.Exists(sourcePath))
-                    {
-                        failed.Add(new BatchOperationFailure(sourcePath, "本地文件不存在"));
-                        return;
-                    }
-
-                    var fileName = Path.GetFileName(sourcePath);
-                    var destPath = Path.Combine(destDir, fileName);
-
-                    try
-                    {
-                        File.Copy(sourcePath, destPath, overwrite);
-                        succeeded.Add(sourcePath);
-                    }
-                    catch (Exception ex)
-                    {
-                        failed.Add(new BatchOperationFailure(sourcePath, ex.Message, ex));
-                    }
-                }
-                finally
-                {
-                    semaphore.Release();
-                    var currentCompleted = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(currentCompleted, total, sourcePath, succeeded.Count, failed.Count));
-                }
-            }).ToArray();
-
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-        }
-        else
-        {
-            foreach (var sourcePath in paths)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (!File.Exists(sourcePath))
-                {
-                    failed.Add(new BatchOperationFailure(sourcePath, "本地文件不存在"));
-                    var c1 = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(c1, total, sourcePath, succeeded.Count, failed.Count));
-                    continue;
-                }
-
-                var fileName = Path.GetFileName(sourcePath);
-                var destPath = Path.Combine(destDir, fileName);
-
-                try
-                {
-                    File.Copy(sourcePath, destPath, overwrite);
-                    succeeded.Add(sourcePath);
-                }
-                catch (Exception ex)
-                {
-                    failed.Add(new BatchOperationFailure(sourcePath, ex.Message, ex));
-                }
-
-                var c2 = Interlocked.Increment(ref completed);
-                progress?.Report(new BatchProgress(c2, total, sourcePath, succeeded.Count, failed.Count));
-            }
-        }
-
-        progress?.Report(new BatchProgress(total, total, string.Empty, succeeded.Count, failed.Count));
-
-        return new BatchOperationResult
-        {
-            SucceededFiles = succeeded.ToList(),
-            FailedFiles = failed.ToList()
-        };
-    }
-
-    /// <summary>
-    /// 批量“下载”文件到本地目录（本地实现为从根目录拷贝到指定目录）
-    /// </summary>
-    /// <example>
-    /// <code>
-    /// var fs = new LocalFileSystem(new LocalFileSystemOptions { RootDirectoryPath = "/data" });
-    /// var result = await fs.DownloadFilesAsync(new[] { "docs/a.txt", "docs/b.txt" }, "C:/out", overwrite: true);
-    /// foreach (var fail in result.FailedFiles) Console.WriteLine(fail.ErrorMessage);
-    /// </code>
-    /// </example>
-    public async Task<BatchOperationResult> DownloadFilesAsync(
-        IEnumerable<string> remoteFilePaths,
-        string localDirectory,
-        bool overwrite = false,
-        IProgress<BatchProgress>? progress = null,
-        CancellationToken cancellationToken = default)
-    {
-        var paths = remoteFilePaths?.ToList() ?? [];
-        if (paths.Count == 0)
-        {
-            return BatchOperationResult.Empty;
-        }
-
-        Directory.CreateDirectory(localDirectory);
-
-        var succeeded = new ConcurrentBag<string>();
-        var failed = new ConcurrentBag<BatchOperationFailure>();
-        var total = paths.Count;
-        var completed = 0;
-
-        if (_options.MaxDegreeOfParallelism > 1)
-        {
-            using var semaphore = new SemaphoreSlim(_options.MaxDegreeOfParallelism, _options.MaxDegreeOfParallelism);
-            var tasks = paths.Select(async remotePath =>
-            {
-                await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var sourcePath = GetRealPath(remotePath);
-                    if (!File.Exists(sourcePath))
-                    {
-                        failed.Add(new BatchOperationFailure(remotePath, "源文件不存在"));
-                        return;
-                    }
-
-                    var fileName = Path.GetFileName(sourcePath);
-                    var destPath = Path.Combine(localDirectory, fileName);
-
-                    try
-                    {
-                        File.Copy(sourcePath, destPath, overwrite);
-                        succeeded.Add(remotePath);
-                    }
-                    catch (Exception ex)
-                    {
-                        failed.Add(new BatchOperationFailure(remotePath, ex.Message, ex));
-                    }
-                }
-                finally
-                {
-                    semaphore.Release();
-                    var currentCompleted = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(currentCompleted, total, remotePath, succeeded.Count, failed.Count));
-                }
-            }).ToArray();
-
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-        }
-        else
-        {
-            foreach (var remotePath in paths)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var sourcePath = GetRealPath(remotePath);
-                if (!File.Exists(sourcePath))
-                {
-                    failed.Add(new BatchOperationFailure(remotePath, "源文件不存在"));
-                    var c1 = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(c1, total, remotePath, succeeded.Count, failed.Count));
-                    continue;
-                }
-
-                var fileName = Path.GetFileName(sourcePath);
-                var destPath = Path.Combine(localDirectory, fileName);
-
-                try
-                {
-                    File.Copy(sourcePath, destPath, overwrite);
-                    succeeded.Add(remotePath);
-                }
-                catch (Exception ex)
-                {
-                    failed.Add(new BatchOperationFailure(remotePath, ex.Message, ex));
-                }
-
-                var c2 = Interlocked.Increment(ref completed);
-                progress?.Report(new BatchProgress(c2, total, remotePath, succeeded.Count, failed.Count));
-            }
-        }
-
-        progress?.Report(new BatchProgress(total, total, string.Empty, succeeded.Count, failed.Count));
-
-        return new BatchOperationResult
-        {
-            SucceededFiles = succeeded.ToList(),
-            FailedFiles = failed.ToList()
-        };
-    }
-
-    /// <summary>
-    /// 批量删除文件（相对根目录路径）
-    /// </summary>
-    public async Task<BatchOperationResult> DeleteFilesAsync(
-        IEnumerable<string> filePaths,
-        IProgress<BatchProgress>? progress = null,
-        CancellationToken cancellationToken = default)
-    {
-        var paths = filePaths?.ToList() ?? [];
-        if (paths.Count == 0)
-        {
-            return BatchOperationResult.Empty;
-        }
-
-        var succeeded = new ConcurrentBag<string>();
-        var failed = new ConcurrentBag<BatchOperationFailure>();
-        var total = paths.Count;
-        var completed = 0;
-
-        if (_options.MaxDegreeOfParallelism > 1)
-        {
-            using var semaphore = new SemaphoreSlim(_options.MaxDegreeOfParallelism, _options.MaxDegreeOfParallelism);
-            var tasks = paths.Select(async filePath =>
-            {
-                await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var realPath = GetRealPath(filePath);
-                    try
-                    {
-                        if (File.Exists(realPath))
-                        {
-                            File.Delete(realPath);
-                        }
-                        succeeded.Add(filePath);
-                    }
-                    catch (Exception ex)
-                    {
-                        failed.Add(new BatchOperationFailure(filePath, ex.Message, ex));
-                    }
-                }
-                finally
-                {
-                    semaphore.Release();
-                    var currentCompleted = Interlocked.Increment(ref completed);
-                    progress?.Report(new BatchProgress(currentCompleted, total, filePath, succeeded.Count, failed.Count));
-                }
-            }).ToArray();
-
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-        }
-        else
-        {
-            foreach (var filePath in paths)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var realPath = GetRealPath(filePath);
-                try
-                {
-                    if (File.Exists(realPath))
-                    {
-                        File.Delete(realPath);
-                    }
-                    succeeded.Add(filePath);
-                }
-                catch (Exception ex)
-                {
-                    failed.Add(new BatchOperationFailure(filePath, ex.Message, ex));
-                }
-
-                var c = Interlocked.Increment(ref completed);
-                progress?.Report(new BatchProgress(c, total, filePath, succeeded.Count, failed.Count));
-            }
-        }
-
-        progress?.Report(new BatchProgress(total, total, string.Empty, succeeded.Count, failed.Count));
-
-        return new BatchOperationResult
-        {
-            SucceededFiles = succeeded.ToList(),
-            FailedFiles = failed.ToList()
-        };
+        return exception is not (
+            ArgumentException or
+            UnauthorizedAccessException or
+            FileNotFoundException or
+            DirectoryNotFoundException or
+            DuplicateFileException or
+            NotSupportedException or
+            ObjectDisposedException);
     }
 
     /// <summary>
     /// 列出目录中的文件名（相对提供的目录路径）
     /// </summary>
-    public Task<IReadOnlyList<string>> ListFilesAsync(
-        string directoryPath,
-        CancellationToken cancellationToken = default)
+    public IReadOnlyList<string> ListFiles(
+        string directoryPath)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var realDir = GetRealPath(directoryPath);
         if (!Directory.Exists(realDir))
         {
-            return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+            return Array.Empty<string>();
         }
 
         var list = Directory.EnumerateFiles(realDir)
             .Select(f => Path.GetFileName(f)!)
             .ToList();
-        return Task.FromResult<IReadOnlyList<string>>(list);
+        return list;
     }
 
     /// <summary>
     /// 列出目录中的子目录名（相对提供的目录路径）
     /// </summary>
-    public Task<IReadOnlyList<string>> ListDirectoriesAsync(
-        string directoryPath,
-        CancellationToken cancellationToken = default)
+    public IReadOnlyList<string> ListDirectories(string directoryPath)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var realDir = GetRealPath(directoryPath);
         if (!Directory.Exists(realDir))
         {
-            return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+            return Array.Empty<string>();
         }
 
         var list = Directory.EnumerateDirectories(realDir)
             .Select(d => Path.GetFileName(d)!)
             .ToList();
-        return Task.FromResult<IReadOnlyList<string>>(list);
+        return list;
     }
-
-    #endregion
 }

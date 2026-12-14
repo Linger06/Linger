@@ -1,10 +1,12 @@
-﻿# Linger.Ldap.Contracts
+# Linger.Ldap.Contracts
+
+> Breaking changes and 2.0 migration notes are documented in the [Linger migration guide](../Linger/MIGRATION.md).
 
 Core contracts and shared models for LDAP operations in .NET applications.
 
 ## Introduction
 
-Linger.Ldap.Contracts defines provider-agnostic abstractions so application code can work with a single LDAP API while switching between concrete implementations.
+Linger.Ldap.Contracts exposes separate contracts for the capabilities actually provided by each LDAP implementation. `ILdapClient` represents native asynchronous LDAP operations, while `IActiveDirectoryClient` represents the synchronous Windows Active Directory APIs.
 
 ## Supported Frameworks
 
@@ -15,15 +17,16 @@ Linger.Ldap.Contracts defines provider-agnostic abstractions so application code
 
 ## What This Package Contains
 
-- `ILdap` interface for core LDAP operations
+- `ILdapClient` interface for native asynchronous LDAP operations
+- `IActiveDirectoryClient` interface for synchronous Windows Active Directory operations
 - `LdapConfig` and `LdapCredentials` configuration models
-- `AdUserInfo` unified user profile model
+- `LdapUserInfo` unified user profile model
 
 ## ASP.NET Core Integration
 
 ### Configure Services
 
-Register your LDAP configuration and one concrete provider implementation.
+Register the contract matching the selected provider. Both may be registered when an application uses both providers.
 
 ```csharp
 using Linger.Ldap.Contracts;
@@ -32,9 +35,10 @@ public void ConfigureServices(IServiceCollection services)
 {
     services.Configure<LdapConfig>(Configuration.GetSection("LdapConfig"));
 
-    // Choose exactly one provider implementation
-    services.AddScoped<ILdap, Linger.Ldap.ActiveDirectory.Ldap>();
-    // services.AddScoped<ILdap, Linger.Ldap.Novell.Ldap>();
+    services.AddScoped<ILdapClient, Linger.Ldap.Novell.NovellLdapClient>();
+    services.AddScoped<IActiveDirectoryClient, Linger.Ldap.ActiveDirectory.AdLdapClient>();
+    services.AddScoped<ILdapCredentialValidator, Linger.Ldap.Novell.NovellLdapClient>();
+    services.AddScoped<IActiveDirectoryCredentialValidator, Linger.Ldap.ActiveDirectory.AdLdapClient>();
 }
 ```
 
@@ -43,11 +47,12 @@ public void ConfigureServices(IServiceCollection services)
 ```json
 {
   "LdapConfig": {
-    "Url": "ldap.example.com",
+    "Url": "dc01.example.com",
     "Domain": "example",
     "SearchBase": "DC=example,DC=com",
     "SearchFilter": "(&(objectClass=user)(|(sAMAccountName={0})(userPrincipalName={0})(mail={0})))",
     "Security": true,
+    "MaxResults": 1000,
     "Credentials": {
       "BindDn": "serviceaccount",
       "BindCredentials": "password"
@@ -71,9 +76,9 @@ public void ConfigureServices(IServiceCollection services)
 ```csharp
 public class AuthenticationService
 {
-    private readonly ILdap _ldap;
+    private readonly ILdapClient _ldap;
 
-    public AuthenticationService(ILdap ldap)
+    public AuthenticationService(ILdapClient ldap)
     {
         _ldap = ldap;
     }
@@ -104,14 +109,14 @@ public class AuthenticationService
 ```csharp
 public class UserService
 {
-    private readonly ILdap _ldap;
+    private readonly ILdapClient _ldap;
 
-    public UserService(ILdap ldap)
+    public UserService(ILdapClient ldap)
     {
         _ldap = ldap;
     }
 
-    public async Task<AdUserInfo?> GetUserInfoAsync(
+    public async Task<LdapUserInfo?> GetUserInfoAsync(
         string username,
         CancellationToken cancellationToken = default)
     {
@@ -120,7 +125,7 @@ public class UserService
             cancellationToken: cancellationToken);
     }
 
-    public async Task<IEnumerable<AdUserInfo>> SearchUsersAsync(
+    public async Task<IReadOnlyList<LdapUserInfo>> SearchUsersAsync(
         string searchTerm,
         CancellationToken cancellationToken = default)
     {
@@ -169,11 +174,13 @@ var users = await _ldap.SearchUsersByFilterAsync(
 
 ## Cancellation Support
 
-All asynchronous LDAP operations support `CancellationToken` for timeout control and request cancellation.
+All `ILdapClient` operations accept `CancellationToken`, and the Novell provider forwards cancellation to its native asynchronous LDAP calls. `IActiveDirectoryClient` is intentionally synchronous because `System.DirectoryServices` does not provide asynchronous search operations.
+
+`FindUserAsync` and `GetUsersAsync` reject blank usernames, and `SearchUsersByFilterAsync` rejects blank filters. Use an explicit raw LDAP filter when a broad query is intentional.
 
 ```csharp
 public async Task<bool> ValidateUserWithTimeoutAsync(
-    ILdap ldap,
+    ILdapCredentialValidator ldap,
     string username,
     string password,
     int timeoutSeconds = 5)
@@ -182,11 +189,10 @@ public async Task<bool> ValidateUserWithTimeoutAsync(
 
     try
     {
-        var (isValid, _) = await ldap.ValidateUserAsync(
+        return await ldap.ValidateCredentialsAsync(
             username,
             password,
             cancellationToken: cts.Token);
-        return isValid;
     }
     catch (OperationCanceledException)
     {
@@ -196,30 +202,30 @@ public async Task<bool> ValidateUserWithTimeoutAsync(
 }
 ```
 
-## Core Interface
+## Core Interfaces
 
 ```csharp
-public interface ILdap
+public interface ILdapClient
 {
-    Task<(bool IsValid, AdUserInfo? AdUserInfo)> ValidateUserAsync(
+    Task<(bool IsValid, LdapUserInfo? LdapUserInfo)> ValidateUserAsync(
         string userName,
         string password,
         string? searchBase = null,
         CancellationToken cancellationToken = default);
 
-    Task<AdUserInfo?> FindUserAsync(
+    Task<LdapUserInfo?> FindUserAsync(
         string userName,
         LdapCredentials? ldapCredentials = null,
         string? searchBase = null,
         CancellationToken cancellationToken = default);
 
-    Task<IEnumerable<AdUserInfo>> GetUsersAsync(
+    Task<IReadOnlyList<LdapUserInfo>> GetUsersAsync(
         string userName,
         LdapCredentials? ldapCredentials = null,
         string? searchBase = null,
         CancellationToken cancellationToken = default);
 
-    Task<IEnumerable<AdUserInfo>> SearchUsersByFilterAsync(
+    Task<IReadOnlyList<LdapUserInfo>> SearchUsersByFilterAsync(
         string filter,
         LdapCredentials? ldapCredentials = null,
         string? searchBase = null,
@@ -246,10 +252,15 @@ public class LdapConfig
     public string SearchBase { get; set; } = null!;
     public string SearchFilter { get; set; } = null!;
     public string[]? Attributes { get; set; }
+    public int MaxResults { get; set; } = 1000;
 }
 ```
 
-### AdUserInfo (Commonly Used Fields)
+`IActiveDirectoryClient` exposes the corresponding operations as `ValidateUser`, `FindUser`, `GetUsers`, `SearchUsersByFilter`, and `UserExists` without `Task` or `CancellationToken`.
+
+Providers take an independent snapshot of `LdapConfig`, including `Credentials` and `Attributes`, during client construction. Later changes to the source configuration do not affect an existing client; create a new client to apply new configuration.
+
+### LdapUserInfo (Commonly Used Fields)
 
 - `DisplayName`
 - `SamAccountName`
@@ -259,7 +270,19 @@ public class LdapConfig
 - `Department`
 - `Title`
 - `MemberOf`
+- `ProxyAddresses`
+- `OtherTelephone`
 - `Status`
+
+`MemberOf`, `ProxyAddresses`, and `OtherTelephone` are string arrays because LDAP can return multiple values for these attributes.
+
+## Error Behavior
+
+Invalid arguments and configuration are rejected before use. Search-operation connection, TLS, bind, and directory-server failures are surfaced as exceptions; an empty result means that the query completed successfully without matching users. For profile validation a correct password alone is insufficient. An unresolved, ambiguous, unreadable or out-of-scope identity does not authenticate: `(false, null)`. Do not retry via a business lookup to obtain an authenticated profile. Business queries retain their configured filters, wildcard searches and result limits.
+
+For password-only checks use AD `IActiveDirectoryCredentialValidator.ValidateCredentials` or Novell `ILdapCredentialValidator.ValidateCredentialsAsync`. Neither requires a pinned controller, Who Am I, or profile read access, and neither checks OU or group membership. For OU restrictions or a verified profile, keep `ValidateUser` / `ValidateUserAsync`; never fall back to password-only validation on failure.
+
+`LdapConfig.Security` defaults to `false`. AD validates with signed and sealed Negotiate by default. Novell requires explicit `Security = true` and a trusted LDAPS certificate for all user and service-account password binds. With `false` it only allows passwordless anonymous queries.
 
 ## Supported Implementations
 

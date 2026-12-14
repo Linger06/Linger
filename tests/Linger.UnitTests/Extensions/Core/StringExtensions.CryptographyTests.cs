@@ -1,11 +1,54 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using Linger.Extensions.Core;
 
 namespace Linger.UnitTests.Extensions.Core;
 
+// AesDecrypt 已标记过时，但仍需覆盖其自动识别格式与旧密文兼容行为
+#pragma warning disable CS0618
+
 public class StringExtensionsCryptographyTests
 {
+    [Fact]
+    public void AesDecrypt_ShouldBeMarkedObsolete()
+    {
+        var method = typeof(StringExtensions).GetMethod(nameof(StringExtensions.AesDecrypt), [typeof(string), typeof(string)]);
+
+        Assert.NotNull(method);
+        Assert.NotNull(System.Reflection.CustomAttributeExtensions.GetCustomAttribute<ObsoleteAttribute>(method));
+    }
+
+    [Fact]
+    public void ErrorMessages_ShouldBeEnglish()
+    {
+        var tampered = Convert.FromBase64String("message".AesEncryptAuthenticated("key"));
+        tampered[tampered.Length - 1] ^= 0xFF;
+
+        var exceptions = new[]
+        {
+            Record.Exception(() => string.Empty.AesEncryptAuthenticated("key")),
+            Record.Exception(() => "message".AesEncryptAuthenticated(string.Empty)),
+            Record.Exception(() => string.Empty.AesDecryptAuthenticated("key")),
+            Record.Exception(() => "message".AesDecryptAuthenticated(string.Empty)),
+            Record.Exception(() => "not base64!".AesDecryptAuthenticated("key")),
+            Record.Exception(() => Convert.ToBase64String(new byte[10]).AesDecryptAuthenticated("key")),
+            Record.Exception(() => Convert.ToBase64String(tampered).AesDecryptAuthenticated("key")),
+            Record.Exception(() => Convert.ToBase64String(new byte[8]).AesDecrypt("key")),
+            Record.Exception(() => string.Empty.AesDecrypt("key")),
+            Record.Exception(() => "not base64!".AesDecrypt("key"))
+        };
+
+        Assert.All(exceptions, exception =>
+        {
+            Assert.NotNull(exception);
+            // ArgumentException 会追加由运行时本地化的参数名后缀，所以只检查库自己写的第一句
+            var sentenceEnd = exception.Message.IndexOf('.');
+            Assert.True(sentenceEnd > 0, exception.Message);
+            var libraryText = exception.Message.Substring(0, sentenceEnd + 1);
+            Assert.False(libraryText.Any(character => character >= '\u4E00' && character <= '\u9FFF'), libraryText);
+        });
+    }
+
     #region Test Data
 
     // DES test data has been removed as DES encryption methods are no longer supported
@@ -32,10 +75,10 @@ public class StringExtensionsCryptographyTests
 
     [Theory]
     [MemberData(nameof(ValidAESTestData))]
-    public void AesEncrypt_ValidInputs_ReturnsEncryptedString(string data, string key)
+    public void AesEncryptAuthenticated_ValidInputs_ReturnsEncryptedString(string data, string key)
     {
         // Act
-        string encrypted = data.AesEncrypt(key);
+        string encrypted = data.AesEncryptAuthenticated(key);
 
         // Assert
         Assert.NotNull(encrypted);
@@ -56,22 +99,22 @@ public class StringExtensionsCryptographyTests
     [InlineData("", "validkey")]
     [InlineData("validdata", null)]
     [InlineData("validdata", "")]
-    public void AesEncrypt_InvalidParameters_ThrowsArgumentException(string data, string key)
+    public void AesEncryptAuthenticated_InvalidParameters_ThrowsArgumentException(string data, string key)
     {
         // Act & Assert
-        Assert.Throws<System.ArgumentException>(() => data.AesEncrypt(key));
+        Assert.Throws<System.ArgumentException>(() => data.AesEncryptAuthenticated(key));
     }
 
     [Fact]
-    public void AesEncrypt_SameInputs_ProducesDifferentResults()
+    public void AesEncryptAuthenticated_SameInputs_ProducesDifferentResults()
     {
         // Arrange
         string data = "Test Data";
         string key = "TestKey123";
 
         // Act
-        string encrypted1 = data.AesEncrypt(key);
-        string encrypted2 = data.AesEncrypt(key);
+        string encrypted1 = data.AesEncryptAuthenticated(key);
+        string encrypted2 = data.AesEncryptAuthenticated(key);
 
         // Assert
         // AES with random IV should produce different encrypted results each time
@@ -79,14 +122,14 @@ public class StringExtensionsCryptographyTests
     }
 
     [Fact]
-    public void AesEncrypt_DifferentKeys_ProduceDifferentResults()
+    public void AesEncryptAuthenticated_DifferentKeys_ProduceDifferentResults()
     {
         // Arrange
         string data = "Test Data";
 
         // Act
-        string encrypted1 = data.AesEncrypt("Key1");
-        string encrypted2 = data.AesEncrypt("Key2");
+        string encrypted1 = data.AesEncryptAuthenticated("Key1");
+        string encrypted2 = data.AesEncryptAuthenticated("Key2");
 
         // Assert
         Assert.NotEqual(encrypted1, encrypted2);
@@ -101,7 +144,7 @@ public class StringExtensionsCryptographyTests
     public void AesDecrypt_ValidEncryptedData_ReturnsOriginalString(string originalData, string key)
     {
         // Arrange
-        string encrypted = originalData.AesEncrypt(key);
+        string encrypted = originalData.AesEncryptAuthenticated(key);
 
         // Act
         string decrypted = encrypted.AesDecrypt(key);
@@ -179,7 +222,7 @@ public class StringExtensionsCryptographyTests
         string decrypted = encrypted.AesDecryptAuthenticated(key);
 
         Assert.Equal(original, decrypted);
-        Assert.Equal(new byte[] { 0x4C, 0x4E, 0x47, 0x33 }, Convert.FromBase64String(encrypted).Take(4).ToArray());
+        Assert.Equal(new byte[] { 0x4C, 0x4E, 0x47, 0x34 }, Convert.FromBase64String(encrypted).Take(4).ToArray());
     }
 
     [Fact]
@@ -192,6 +235,53 @@ public class StringExtensionsCryptographyTests
         string decrypted = payload.AesDecryptAuthenticated(key);
 
         Assert.Equal(original, decrypted);
+    }
+
+    [Fact]
+    public void AesEncryptAuthenticated_ShouldStoreIterationCountInHeader()
+    {
+        byte[] payload = Convert.FromBase64String("value".AesEncryptAuthenticated("key"));
+
+        int iterations = (payload[4] << 24) | (payload[5] << 16) | (payload[6] << 8) | payload[7];
+
+        Assert.Equal(600_000, iterations);
+    }
+
+    [Fact]
+    public void AesDecryptAuthenticated_PreviewV3Payload_ReturnsOriginalString()
+    {
+        // 由 2.0.0-preview.4 之前的实现生成（魔数 LNG3，固定 100000 次迭代）
+        const string payload = "TE5HM4Pi9UkSfOt2WMQxmwJvsCZzTYj5WNjUWRNBkJ4mS0acYMcOxyRNPpt/rrBeqPvsHTbpFQiUx019Dy7kaUqlV1yflNc09u/XOwsIu57E0Hv4/m5UqS7/rriEKW+C8gxfcA==";
+
+        Assert.Equal("golden v3 plaintext 测试 123", payload.AesDecryptAuthenticated("golden-key-v3"));
+        Assert.Equal("golden v3 plaintext 测试 123", payload.AesDecrypt("golden-key-v3"));
+    }
+
+    [Theory(Timeout = 30000)]
+    [InlineData(0)]
+    [InlineData(99_999)]
+    [InlineData(10_000_001)]
+    [InlineData(int.MaxValue)]
+    public void AesDecryptAuthenticated_WithIterationCountOutsideAcceptedRange_ThrowsBeforeDerivingKey(int iterations)
+    {
+        byte[] payload = Convert.FromBase64String("value".AesEncryptAuthenticated("key"));
+        payload[4] = (byte)(iterations >> 24);
+        payload[5] = (byte)(iterations >> 16);
+        payload[6] = (byte)(iterations >> 8);
+        payload[7] = (byte)iterations;
+
+        var exception = Assert.Throws<CryptographicException>(() => Convert.ToBase64String(payload).AesDecryptAuthenticated("key"));
+
+        Assert.Contains("iteration", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AesDecryptAuthenticated_WithTamperedIterationCount_ThrowsCryptographicException()
+    {
+        byte[] payload = Convert.FromBase64String("value".AesEncryptAuthenticated("key"));
+        payload[7] ^= 1;
+
+        Assert.Throws<CryptographicException>(() => Convert.ToBase64String(payload).AesDecryptAuthenticated("key"));
     }
 
     [Fact]
@@ -211,7 +301,7 @@ public class StringExtensionsCryptographyTests
     #region Edge Cases and Integration Tests
 
     [Fact]
-    public void AesEncryptDecrypt_EmptyString_WorksCorrectly()
+    public void AesEncryptAuthenticatedDecrypt_EmptyString_WorksCorrectly()
     {
         // Note: Empty string encryption is not supported and should throw ArgumentException
         // This test ensures the behavior is consistent
@@ -221,18 +311,18 @@ public class StringExtensionsCryptographyTests
         string key = "TestKey123";
 
         // Act & Assert
-        Assert.Throws<System.ArgumentException>(() => data.AesEncrypt(key));
+        Assert.Throws<System.ArgumentException>(() => data.AesEncryptAuthenticated(key));
     }
 
     [Fact]
-    public void AesEncryptDecrypt_SingleCharacter_WorksCorrectly()
+    public void AesEncryptAuthenticatedDecrypt_SingleCharacter_WorksCorrectly()
     {
         // Arrange
         string data = "A";
         string key = "TestKey123";
 
         // Act
-        string encrypted = data.AesEncrypt(key);
+        string encrypted = data.AesEncryptAuthenticated(key);
         string decrypted = encrypted.AesDecrypt(key);
 
         // Assert
@@ -241,14 +331,14 @@ public class StringExtensionsCryptographyTests
     }
 
     [Fact]
-    public void AesEncryptDecrypt_LongString_WorksCorrectly()
+    public void AesEncryptAuthenticatedDecrypt_LongString_WorksCorrectly()
     {
         // Arrange
         string data = new string('A', 10000); // 10KB of data
         string key = "TestKey123";
 
         // Act
-        string encrypted = data.AesEncrypt(key);
+        string encrypted = data.AesEncryptAuthenticated(key);
         string decrypted = encrypted.AesDecrypt(key);
 
         // Assert
@@ -257,14 +347,14 @@ public class StringExtensionsCryptographyTests
     }
 
     [Fact]
-    public void AesEncryptDecrypt_UnicodeCharacters_WorksCorrectly()
+    public void AesEncryptAuthenticatedDecrypt_UnicodeCharacters_WorksCorrectly()
     {
         // Arrange
         string unicodeData = "Hello 世界! 🌍 Émojis: 😀😃😄 العالم мир";
         string key = "TestKey123";
 
         // Act
-        string encrypted = unicodeData.AesEncrypt(key);
+        string encrypted = unicodeData.AesEncryptAuthenticated(key);
         string decrypted = encrypted.AesDecrypt(key);
 
         // Assert
@@ -273,14 +363,14 @@ public class StringExtensionsCryptographyTests
     }
 
     [Fact]
-    public void AesEncryptDecrypt_SpecialCharacters_WorksCorrectly()
+    public void AesEncryptAuthenticatedDecrypt_SpecialCharacters_WorksCorrectly()
     {
         // Arrange
         string specialData = "!@#$%^&*()_+-=[]{}|;:'\",.<>?/~`";
         string key = "TestKey123";
 
         // Act
-        string encrypted = specialData.AesEncrypt(key);
+        string encrypted = specialData.AesEncryptAuthenticated(key);
         string decrypted = encrypted.AesDecrypt(key);
 
         // Assert
@@ -289,17 +379,17 @@ public class StringExtensionsCryptographyTests
     }
 
     [Fact]
-    public void AesEncryptDecrypt_MultipleRounds_ProducesConsistentResults()
+    public void AesEncryptAuthenticatedDecrypt_MultipleRounds_ProducesConsistentResults()
     {
         // Arrange
         string data = "Test data for multiple encryption rounds";
         string key = "TestKey123";
 
         // Act
-        string encrypted1 = data.AesEncrypt(key);
+        string encrypted1 = data.AesEncryptAuthenticated(key);
         string decrypted1 = encrypted1.AesDecrypt(key);
 
-        string encrypted2 = decrypted1.AesEncrypt(key);
+        string encrypted2 = decrypted1.AesEncryptAuthenticated(key);
         string decrypted2 = encrypted2.AesDecrypt(key);
 
         // Assert
@@ -315,15 +405,15 @@ public class StringExtensionsCryptographyTests
     #region Security and Consistency Tests
 
     [Fact]
-    public void AesEncrypt_SameKeyDifferentSessions_ProducesDecryptableResults()
+    public void AesEncryptAuthenticated_SameKeyDifferentSessions_ProducesDecryptableResults()
     {
         // Arrange
         string data = "Cross-session test data";
         string key = "ConsistentKey123";
 
         // Act
-        string encrypted1 = data.AesEncrypt(key);
-        string encrypted2 = data.AesEncrypt(key);
+        string encrypted1 = data.AesEncryptAuthenticated(key);
+        string encrypted2 = data.AesEncryptAuthenticated(key);
 
         string decrypted1 = encrypted1.AesDecrypt(key);
         string decrypted2 = encrypted2.AesDecrypt(key);
@@ -337,7 +427,7 @@ public class StringExtensionsCryptographyTests
     }
 
     [Fact]
-    public void AesEncrypt_KeySensitivity_DifferentKeysProduceDifferentResults()
+    public void AesEncryptAuthenticated_KeySensitivity_DifferentKeysProduceDifferentResults()
     {
         // Arrange
         string data = "Sensitive data";
@@ -346,9 +436,9 @@ public class StringExtensionsCryptographyTests
         string key3 = "key1"; // Case sensitivity test
 
         // Act
-        string encrypted1 = data.AesEncrypt(key1);
-        string encrypted2 = data.AesEncrypt(key2);
-        string encrypted3 = data.AesEncrypt(key3);
+        string encrypted1 = data.AesEncryptAuthenticated(key1);
+        string encrypted2 = data.AesEncryptAuthenticated(key2);
+        string encrypted3 = data.AesEncryptAuthenticated(key3);
 
         // Assert
         Assert.NotEqual(encrypted1, encrypted2);
@@ -357,7 +447,7 @@ public class StringExtensionsCryptographyTests
     }
 
     [Fact]
-    public void AesEncrypt_RandomnessTest_MultipleEncryptionsProduceDifferentResults()
+    public void AesEncryptAuthenticated_RandomnessTest_MultipleEncryptionsProduceDifferentResults()
     {
         // Arrange
         string data = "Randomness test data";
@@ -367,7 +457,7 @@ public class StringExtensionsCryptographyTests
         // Act
         for (int i = 0; i < 10; i++)
         {
-            string encrypted = data.AesEncrypt(key);
+            string encrypted = data.AesEncryptAuthenticated(key);
             encryptedResults.Add(encrypted);
 
             // Verify each can be decrypted correctly
@@ -441,3 +531,5 @@ public class StringExtensionsCryptographyTests
         }
     }
 }
+
+#pragma warning restore CS0618

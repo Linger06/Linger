@@ -36,48 +36,6 @@ namespace Linger.UnitTests.Extensions.Core
         }
 
         [Fact]
-        public void IsNotNullOrEmpty_ShouldReturnTrue_WhenObjectIsNotNullAndNotEmpty()
-        {
-            object obj = "Hello";
-            Assert.True(obj.IsNotNullOrEmpty());
-        }
-
-        [Fact]
-        public void IsNotNullOrEmpty_ShouldReturnFalse_WhenObjectIsNull()
-        {
-            object? obj = null;
-            Assert.False(obj.IsNotNullOrEmpty());
-        }
-
-        [Fact]
-        public void IsNotNullOrEmpty_ShouldReturnFalse_WhenObjectIsEmptyString()
-        {
-            object obj = "";
-            Assert.False(obj.IsNotNullOrEmpty());
-        }
-
-        [Fact]
-        public void IsNullOrEmpty_ShouldReturnTrue_WhenObjectIsNull()
-        {
-            object? obj = null;
-            Assert.True(obj.IsNullOrEmpty());
-        }
-
-        [Fact]
-        public void IsNullOrEmpty_ShouldReturnTrue_WhenObjectIsEmptyString()
-        {
-            object obj = "";
-            Assert.True(obj.IsNullOrEmpty());
-        }
-
-        [Fact]
-        public void IsNullOrEmpty_ShouldReturnFalse_WhenObjectIsNotNullAndNotEmpty()
-        {
-            object obj = "Hello";
-            Assert.False(obj.IsNullOrEmpty());
-        }
-
-        [Fact]
         public void IsNullOrDbNull_ShouldReturnTrue_WhenObjectIsNull()
         {
             object? obj = null;
@@ -104,86 +62,6 @@ namespace Linger.UnitTests.Extensions.Core
         public void In_ShouldReturnWhetherValueIsPresent(int value, bool expected)
         {
             Assert.Equal(expected, value.In(1, 2, 3));
-        }
-
-        [Theory]
-        [InlineData(1, false)]
-        [InlineData(4, true)]
-        public void NotIn_ShouldReturnWhetherValueIsAbsent(int value, bool expected)
-        {
-            Assert.Equal(expected, value.NotIn(1, 2, 3));
-        }
-
-        [Fact]
-        public void ForEachProperty_ShouldEnumerateReadableNonIndexedProperties()
-        {
-            var value = new PropertyEnumerationTestModel { Name = "Linger", Count = 6 };
-            var properties = new Dictionary<string, object?>();
-
-            value.ForEachProperty((name, propertyValue) => properties.Add(name, propertyValue));
-
-            Assert.Equal("Linger", properties[nameof(PropertyEnumerationTestModel.Name)]);
-            Assert.Equal(6, properties[nameof(PropertyEnumerationTestModel.Count)]);
-            Assert.DoesNotContain("Item", properties.Keys);
-        }
-
-        [Fact]
-        public void ForEachProperty_ShouldNotInvokeAction_WhenValueIsNull()
-        {
-            object? value = null;
-            var invoked = false;
-
-            value.ForEachProperty((_, _) => invoked = true);
-
-            Assert.False(invoked);
-        }
-
-        [Fact]
-        public void ForIn_ShouldForwardToForEachProperty()
-        {
-            var value = new PropertyEnumerationTestModel { Name = "Linger" };
-            var properties = new Dictionary<string, object?>();
-
-#pragma warning disable CS0618
-            value.ForIn((name, propertyValue) => properties.Add(name, propertyValue));
-#pragma warning restore CS0618
-
-            Assert.Equal("Linger", properties[nameof(PropertyEnumerationTestModel.Name)]);
-        }
-
-        [Fact]
-        public void GetPropertyInfo_ShouldReturnPropertyInfo_WhenPropertyExists()
-        {
-            var obj = new { Name = "John" };
-            var propertyInfo = obj.GetPropertyInfo("Name");
-
-            Assert.NotNull(propertyInfo);
-            Assert.Equal("Name", propertyInfo.Name);
-        }
-
-        [Fact]
-        public void GetPropertyInfo_ShouldReturnNull_WhenPropertyDoesNotExist()
-        {
-            var obj = new { Name = "John" };
-
-            Assert.Null(obj.GetPropertyInfo("Age"));
-        }
-
-        [Fact]
-        public void GetPropertyValue_ShouldReturnValue_WhenPropertyExists()
-        {
-            var obj = new { Name = "John" };
-            var value = obj.GetPropertyValue("Name");
-
-            Assert.Equal("John", value);
-        }
-
-        [Fact]
-        public void GetPropertyValue_ShouldReturnNull_WhenPropertyDoesNotExist()
-        {
-            var obj = new { Name = "John" };
-
-            Assert.Null(obj.GetPropertyValue("Age"));
         }
 
         [Fact]
@@ -837,14 +715,14 @@ namespace Linger.UnitTests.Extensions.Core
         }
 
         [Theory]
-        [InlineData("123.45", true, 123.45)]
-        [InlineData("invalid", false, 0)]
-        [InlineData(null, false, 0)]
-        public void TryToDecimal_ShouldReturnExpected(object? input, bool expectedSuccess, decimal expectedValue)
+        [InlineData("123.45", true, "123.45")]
+        [InlineData("invalid", false, "0")]
+        [InlineData(null, false, "0")]
+        public void TryToDecimal_ShouldReturnExpected(object? input, bool expectedSuccess, string expectedValue)
         {
             var success = input.TryToDecimal(out var value);
             Assert.Equal(expectedSuccess, success);
-            Assert.Equal(expectedValue, value);
+            Assert.Equal(decimal.Parse(expectedValue, CultureInfo.InvariantCulture), value);
         }
 
         [Theory]
@@ -869,22 +747,157 @@ namespace Linger.UnitTests.Extensions.Core
             Assert.Equal(expectedValue, value);
         }
 
-        [Fact]
-        public void TryToTargetDouble_ShouldUseTheFloatingPointConversionRules()
-        {
-            object input = 123;
-
-            var success = input.TryToTarget<double>(out var value);
-
-            Assert.True(success);
-            Assert.Equal(123d, value);
-        }
-
         private sealed class PropertyEnumerationTestModel
         {
             public string Name { get; init; } = string.Empty;
             public int Count { get; init; }
             public string this[int index] => index.ToString(CultureInfo.InvariantCulture);
+        }
+
+        [Fact]
+        public void TryToInt_WithFloatAtTwoToThe31_ReturnsFalse()
+        {
+            Assert.False(((object)2147483648f).TryToInt(out _));
+            Assert.Throws<OverflowException>(() => ((object)2147483648f).ToInt());
+        }
+
+        [Fact]
+        public void TryToInt_WithFloatsAtTheEdgesOfTheRange_ReturnsExactValues()
+        {
+            Assert.True(((object)2147483520f).TryToInt(out var largest));
+            Assert.Equal(2147483520, largest);
+            Assert.True(((object)(-2147483648f)).TryToInt(out var smallest));
+            Assert.Equal(int.MinValue, smallest);
+        }
+
+        [Fact]
+        public void TryToLong_WithDoubleAtTwoToThe63_ReturnsFalse()
+        {
+            Assert.False(((object)9223372036854775808d).TryToLong(out _));
+            Assert.Throws<OverflowException>(() => ((object)9223372036854775808d).ToLong());
+        }
+
+        [Fact]
+        public void TryToDecimal_WithDoubleAtTwoToThe96_ReturnsFalseWithoutThrowing()
+        {
+            object value = 79228162514264337593543950336d;
+
+            Assert.False(value.TryToDecimal(out _));
+            Assert.Throws<OverflowException>(() => value.ToDecimal());
+        }
+
+        public static TheoryData<object, int?, Type?> IntConsistencyData => new()
+        {
+            { DayOfWeek.Monday, 1, null },
+            { true, null, typeof(InvalidCastException) },
+            { false, null, typeof(InvalidCastException) },
+            { (sbyte)-3, -3, null },
+            { (ushort)5, 5, null },
+            { (uint)5, 5, null },
+            { (ulong)5, 5, null },
+            { '5', 5, null },
+            { 'A', null, typeof(InvalidCastException) },
+            { uint.MaxValue, null, typeof(OverflowException) },
+            { ulong.MaxValue, null, typeof(OverflowException) },
+        };
+
+        [Theory]
+        [MemberData(nameof(IntConsistencyData))]
+        public void ToInt_AgreesWithTryToIntAndToIntOrNull(object value, int? expected, Type? expectedException)
+        {
+            Assert.Equal(expected, value.ToIntOrNull());
+            Assert.Equal(expected.HasValue, value.TryToInt(out var tryResult));
+            if (expectedException is null)
+            {
+                Assert.Equal(expected!.Value, tryResult);
+                Assert.Equal(expected.Value, value.ToInt());
+            }
+            else
+            {
+                Assert.Throws(expectedException, () => value.ToInt());
+            }
+        }
+
+        [Fact]
+        public void LongAndShortFamilies_AgreeOnEnumsAndOverflow()
+        {
+            Assert.Equal(1L, ((object)DayOfWeek.Monday).ToLong());
+            Assert.Equal(1L, ((object)DayOfWeek.Monday).ToLongOrNull());
+            Assert.Null(((object)(ushort)40000).ToShortOrNull());
+            Assert.Throws<OverflowException>(() => ((object)(ushort)40000).ToShort());
+        }
+
+        [Fact]
+        public void DecimalFamily_RejectsBooleansAndAcceptsEnums()
+        {
+            Assert.Throws<InvalidCastException>(() => ((object)true).ToDecimal());
+            Assert.Null(((object)true).ToDecimalOrNull());
+            Assert.Equal(1m, ((object)DayOfWeek.Monday).ToDecimalOrNull());
+        }
+
+        [Fact]
+        public void DoubleAndFloatFamilies_AgreeWithStrictConversions()
+        {
+            Assert.Null(((object)true).ToDoubleOrNull());
+            Assert.Throws<InvalidCastException>(() => ((object)true).ToDouble());
+            Assert.Equal(1d, ((object)DayOfWeek.Monday).ToDoubleOrNull());
+            Assert.Equal(5d, ((object)new System.Numerics.BigInteger(5)).ToDoubleOrNull());
+            Assert.Null(((object)1e39).ToFloatOrNull());
+            Assert.Throws<OverflowException>(() => ((object)1e39).ToFloat());
+            Assert.Throws<InvalidCastException>(() => ((object)'A').ToDouble());
+        }
+
+        [Fact]
+        public void BoolFamily_AcceptsOnlyZeroAndOneForEveryIntegerType()
+        {
+            Assert.True(((object)(byte)1).ToBool());
+            Assert.True(((object)(ushort)1).ToBoolOrNull());
+            Assert.Null(((object)(ushort)5).ToBoolOrNull());
+            Assert.Throws<InvalidCastException>(() => ((object)(ushort)5).ToBool());
+            Assert.Throws<InvalidCastException>(() => ((object)DayOfWeek.Tuesday).ToBool());
+        }
+
+        [Theory]
+        [InlineData(double.NaN)]
+        [InlineData(double.PositiveInfinity)]
+        [InlineData(double.NegativeInfinity)]
+        [InlineData(float.NaN)]
+        [InlineData(float.PositiveInfinity)]
+        public void WholeNumberFamilies_ThrowOverflowException_ForNonFiniteInput(object input)
+        {
+            Assert.Throws<OverflowException>(() => input.ToShort());
+            Assert.Throws<OverflowException>(() => input.ToInt());
+            Assert.Throws<OverflowException>(() => input.ToLong());
+        }
+
+        [Fact]
+        public void ToGuid_ThrowsInvalidCastException_ForUnsupportedType()
+        {
+            Assert.Throws<InvalidCastException>(() => ((object)123).ToGuid());
+        }
+
+        [Fact]
+        public void ToGuid_ThrowsFormatException_ForInvalidString()
+        {
+            Assert.Throws<FormatException>(() => ((object)"invalid").ToGuid());
+        }
+
+        [Fact]
+        public void ToGuid_ThrowsFormatException_ForByteArrayWithWrongLength()
+        {
+            Assert.Throws<FormatException>(() => ((object)new byte[3]).ToGuid());
+        }
+
+        [Fact]
+        public void ToDateTime_ThrowsInvalidCastException_ForUnsupportedType()
+        {
+            Assert.Throws<InvalidCastException>(() => ((object)42).ToDateTime());
+        }
+
+        [Fact]
+        public void ToBool_ThrowsFormatException_ForUnrecognizedString()
+        {
+            Assert.Throws<FormatException>(() => ((object)"maybe").ToBool());
         }
     }
 }

@@ -1,7 +1,69 @@
+using Linger.Results.AspNetCore;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+
 namespace Linger.Results.UnitTests;
 
 public class IntegrationTests
 {
+    [Fact]
+    public void ToActionResult_WhenResultIsSuccessful_ShouldReturnEmptyOkResult()
+    {
+        var actionResult = Result.Success().ToActionResult();
+
+        Assert.IsType<OkResult>(actionResult);
+    }
+
+    [Fact]
+    public void ToActionResult_WhenResultFails_ShouldReturnProblemDetails()
+    {
+        var actionResult = Result.Failure(new Error("Validation.Name", "Name is required")).ToActionResult();
+
+        var objectResult = Assert.IsType<ObjectResult>(actionResult);
+        var problemDetails = Assert.IsType<ProblemDetails>(objectResult.Value);
+        var errors = Assert.IsType<Dictionary<string, string[]>>(problemDetails.Extensions["errors"]);
+        Assert.Equal(StatusCodes.Status400BadRequest, objectResult.StatusCode);
+        Assert.Equal(["Name is required"], errors["Validation.Name"]);
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(502)]
+    [InlineData(503)]
+    [InlineData(599)]
+    public void ServerErrors_ShouldPreserveStatusWithoutReturningApplicationErrors(int status)
+    {
+        const string message = "Internal diagnostic message";
+        var result = Result.Failure(new Error("Internal.Code", message));
+        var code = (System.Net.HttpStatusCode)status;
+        var mvc = Assert.IsType<ObjectResult>(result.ToActionResult(failureStatusCode: code));
+        var minimal = Assert.IsAssignableFrom<IValueHttpResult>(result.ToHttpResult(failureStatusCode: code));
+
+        foreach (var value in new[] { mvc.Value, minimal.Value })
+        {
+            var problem = Assert.IsType<ProblemDetails>(value);
+            Assert.Equal(status, problem.Status);
+            Assert.DoesNotContain(message, problem.Detail ?? string.Empty);
+            Assert.False(problem.Extensions.ContainsKey("errors"));
+        }
+    }
+
+    [Fact]
+    public void ToActionResult_WhenErrorsHaveNoCode_ShouldPreserveAllMessages()
+    {
+        var result = Result.Failure([
+            new Error(string.Empty, "First error"),
+            new Error(string.Empty, "Second error")
+        ]);
+
+        var actionResult = result.ToActionResult();
+
+        var objectResult = Assert.IsType<ObjectResult>(actionResult);
+        var problemDetails = Assert.IsType<ProblemDetails>(objectResult.Value);
+        var errors = Assert.IsType<Dictionary<string, string[]>>(problemDetails.Extensions["errors"]);
+        Assert.Equal(["First error", "Second error"], errors[string.Empty]);
+    }
+
     [Fact]
     public void RealWorldScenario_UserValidationAndCreation_ShouldWorkCorrectly()
     {

@@ -1,8 +1,6 @@
-using System.ComponentModel;
-
+﻿
 #if NET5_0_OR_GREATER
 
-using System.ComponentModel.DataAnnotations;
 using Linger;
 using Linger.UnitTests;
 using Linger.UnitTests.Extensions.Core;
@@ -15,13 +13,22 @@ public class EnumExtensionsTests
 {
     private enum TestEnum
     {
-        [Description("Description for ValueOne")]
-#if NET5_0_OR_GREATER
-        [Display(Name = "Display for ValueOne")]
-#endif
         ValueOne = 1,
 
         ValueTwo = 2
+    }
+
+    private enum ByteBackedEnum : byte
+    {
+        Low = 1,
+
+        // 300 截断成 byte 后正好是 44，用来验证越界值不会被静默截断成合法值
+        Truncated = 44
+    }
+
+    private enum LongBackedEnum : long
+    {
+        Big = 1
     }
 
     [Fact]
@@ -67,17 +74,6 @@ public class EnumExtensionsTests
     }
 
     [Fact]
-    [Trait("GetDescription", "Enum")]
-    public void GetDescription_Enum_ReturnCorrespondEnumDescription()
-    {
-        //Arrange
-        StatusCode statusCode = StatusCode.Deleted;
-
-        //Assert
-        Assert.Equal("Deleted", statusCode.GetDescription());
-    }
-
-    [Fact]
     public void GetEnum_ReturnsCorrectEnumForString()
     {
         var itemName = "ValueOne";
@@ -90,6 +86,21 @@ public class EnumExtensionsTests
     {
         var itemName = "InvalidValue";
         Assert.Throws<System.ArgumentException>(() => itemName.GetEnum<TestEnum>());
+    }
+
+    [Fact]
+    public void GetEnum_ThrowsExceptionForUndefinedNumericString()
+    {
+        Assert.Throws<ArgumentException>(() => "999".GetEnum<TestEnum>());
+    }
+
+    [Fact]
+    public void TryGetEnum_FailsForUndefinedNumericString()
+    {
+        var ok = "999".TryGetEnum<TestEnum>(out var value);
+
+        Assert.False(ok);
+        Assert.Equal(default, value);
     }
 
     [Fact]
@@ -164,38 +175,33 @@ public class EnumExtensionsTests
     }
 
     [Fact]
-    public void GetDescription_ReturnsCorrectDescription()
+    public void GetEnum_ReturnsCorrectEnumForInt_WhenUnderlyingTypeIsByte()
     {
-        TestEnum item = TestEnum.ValueOne;
-        var result = item.GetDescription();
-        Assert.Equal("Description for ValueOne", result);
+        var result = 1.GetEnum<ByteBackedEnum>();
+        Assert.Equal(ByteBackedEnum.Low, result);
     }
 
     [Fact]
-    public void GetDescription_ReturnsEnumNameIfNoDescription()
+    public void TryGetEnum_Int_Succeeds_WhenUnderlyingTypeIsLong()
     {
-        TestEnum item = TestEnum.ValueTwo;
-        var result = item.GetDescription();
-        Assert.Equal("ValueTwo", result);
-    }
-
-#if NET5_0_OR_GREATER
-
-    [Fact]
-    public void GetDisplay_ReturnsCorrectDisplay()
-    {
-        TestEnum item = TestEnum.ValueOne;
-        var result = item.GetDisplay();
-        Assert.Equal("Display for ValueOne", result);
+        var ok = 1.TryGetEnum<LongBackedEnum>(out var value);
+        Assert.True(ok);
+        Assert.Equal(LongBackedEnum.Big, value);
     }
 
     [Fact]
-    public void GetDisplay_ReturnsEnumNameIfNoDisplay()
+    public void TryGetEnum_Int_Fails_WhenValueIsOutOfUnderlyingRange()
     {
-        TestEnum item = TestEnum.ValueTwo;
-        var result = item.GetDisplay();
-        Assert.Equal("ValueTwo", result);
+        var ok = 300.TryGetEnum<ByteBackedEnum>(out var value);
+        Assert.False(ok);
+        Assert.Equal(default, value);
     }
 
-#endif
+    [Fact]
+    public void GetEnumName_ReturnsCorrectName_WhenUnderlyingTypeIsByte()
+    {
+        var result = 1.GetEnumName<ByteBackedEnum>();
+        Assert.Equal("Low", result);
+    }
+
 }

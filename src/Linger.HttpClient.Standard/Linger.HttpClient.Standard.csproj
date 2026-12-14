@@ -1,11 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net9.0;net8.0;netstandard2.0;net472;</TargetFrameworks>
-    <Version>1.6.4</Version>
+    <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;netstandard2.0;net472;</TargetFrameworks>
     <Description>
       A lightweight implementation of Linger.HttpClient.Contracts using standard .NET HttpClient.
-      Provides robust HTTP request handling with automatic retries, timeout management, and typed response parsing.
+      Provides typed response parsing, per-request headers, and streaming file transfers.
       Seamlessly integrates with .NET's HttpClientFactory for optimal connection management.
     </Description>
 </PropertyGroup>
@@ -14,7 +13,11 @@
 </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.10" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.3" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.23" Condition="'$(TargetFramework)' == 'net9.0'" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" Condition="'$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net472'" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)'=='net472'">
@@ -23,10 +26,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Linger.HttpClient.Contracts\Linger.HttpClient.Contracts.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="10.0.301" />
+    <ProjectReference Include="..\Linger.Json\Linger.Json.csproj" />
+    <ProjectReference Include="..\Linger\Linger.csproj" />
   </ItemGroup>
 
 </Project>

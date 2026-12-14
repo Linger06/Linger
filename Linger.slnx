@@ -7,6 +7,9 @@
   <Folder Name="/Solution Items/">
     <File Path=".editorconfig" />
   </Folder>
+  <Folder Name="/examples/">
+    <Project Path="examples/Linger.HttpClient.WinForms/Linger.HttpClient.WinForms.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <File Path="src/Directory.Build.props" />
     <Project Path="src/Linger.AspNetCore.Jwt.Contracts/Linger.AspNetCore.Jwt.Contracts.csproj" />
@@ -28,7 +31,6 @@
     <Project Path="src/Linger.Email/Linger.Email.csproj" />
     <Project Path="src/Linger.Excel.ClosedXML/Linger.Excel.ClosedXML.csproj" />
     <Project Path="src/Linger.Excel.Contracts/Linger.Excel.Contracts.csproj" />
-    <Project Path="src/Linger.Excel.EPPlus/Linger.Excel.EPPlus.csproj" Id="bfa23ba4-12cf-4afe-8218-a37d0fa706b2" />
     <Project Path="src/Linger.Excel.Npoi/Linger.Excel.Npoi.csproj" />
     <Project Path="src/Linger.FileSystem.Ftp/Linger.FileSystem.Ftp.csproj" />
     <Project Path="src/Linger.FileSystem.Sftp/Linger.FileSystem.Sftp.csproj" />
@@ -38,21 +40,32 @@
     <Project Path="src/Linger.Ldap.ActiveDirectory/Linger.Ldap.ActiveDirectory.csproj" />
     <Project Path="src/Linger.Ldap.Contracts/Linger.Ldap.Contracts.csproj" />
     <Project Path="src/Linger.Ldap.Novell/Linger.Ldap.Novell.csproj" />
+    <Project Path="src/Linger.Json/Linger.Json.csproj" />
     <Project Path="src/Linger.Results.AspNetCore/Linger.Results.AspNetCore.csproj" />
     <Project Path="src/Linger.Results/Linger.Results.csproj" />
+    <Project Path="src/Linger.Reflection/Linger.Reflection.csproj" />
     <Project Path="src/Linger.SharedKernel/Linger.SharedKernel.csproj" />
     <Project Path="src/Linger/Linger.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Linger.AspNetCore.Jwt.UnitTests/Linger.AspNetCore.Jwt.UnitTests.csproj" />
+    <Project Path="tests/Linger.Audit.UnitTests/Linger.Audit.UnitTests.csproj" />
+    <Project Path="tests/Linger.Configuration.UnitTests/Linger.Configuration.UnitTests.csproj" />
     <Project Path="tests/Linger.DataAccess.Oracle.UnitTests/Linger.DataAccess.Oracle.UnitTests.csproj" />
     <Project Path="tests/Linger.DataAccess.Sqlite.UnitTests/Linger.DataAccess.Sqlite.UnitTests.csproj" />
     <Project Path="tests/Linger.DataAccess.SqlServer.UnitTests/Linger.DataAccess.SqlServer.UnitTests.csproj" />
     <Project Path="tests/Linger.EFCore.Audit.UnitTests/Linger.EFCore.Audit.UnitTests.csproj" />
     <Project Path="tests/Linger.EFCore.UnitTests/Linger.EFCore.UnitTests.csproj" />
+    <Project Path="tests/Linger.Email.UnitTests/Linger.Email.UnitTests.csproj" />
     <Project Path="tests/Linger.Excel.UnitTests/Linger.Excel.UnitTests.csproj" />
+    <Project Path="tests/Linger.FileSystem.Ftp.UnitTests/Linger.FileSystem.Ftp.UnitTests.csproj" />
+    <Project Path="tests/Linger.FileSystem.Sftp.UnitTests/Linger.FileSystem.Sftp.UnitTests.csproj" />
     <Project Path="tests/Linger.FileSystem.UnitTests/Linger.FileSystem.UnitTests.csproj" />
+    <Project Path="tests/Linger.Json.UnitTests/Linger.Json.UnitTests.csproj" />
+    <Project Path="tests/Linger.Ldap.UnitTests/Linger.Ldap.UnitTests.csproj" />
     <Project Path="tests/Linger.HttpClient.UnitTests/Linger.HttpClient.UnitTests.csproj" />
     <Project Path="tests/Linger.Results.UnitTests/Linger.Results.UnitTests.csproj" />
+    <Project Path="tests/Linger.Reflection.UnitTests/Linger.Reflection.UnitTests.csproj" />
     <Project Path="tests/Linger.UnitTests/Linger.UnitTests.csproj" />
   </Folder>
 </Solution>

@@ -14,7 +14,7 @@ public static class ExcelValueConverter
     public static object ConvertToDbValue(object? value, bool isDateFormat = false)
     {
         // 空值处理
-        if (value == null || value is DBNull)
+        if (value is null or DBNull)
             return DBNull.Value;
 
         // 处理空字符串
@@ -52,7 +52,8 @@ public static class ExcelValueConverter
         // 数值类型处理
         if (value is double d)
         {
-            if (Math.Abs(d - Math.Round(d)) < double.Epsilon)
+            // long.MaxValue 转为 double 会舍入到 2^63，因此上界必须排除。
+            if (d >= long.MinValue && d < -(double)long.MinValue && d == Math.Truncate(d))
             {
                 if (d is >= int.MinValue and <= int.MaxValue)
                     return (int)d;
@@ -66,22 +67,6 @@ public static class ExcelValueConverter
             return m;
         if (value is float f)
             return f;
-
-        // 布尔值处理
-        if (value is string boolStr)
-        {
-            var boolValue = boolStr.ToBoolOrNull();
-            if (boolValue.HasValue)
-                return boolValue.Value;
-        }
-
-        // GUID处理
-        if (value is string guidStr)
-        {
-            var guidValue = guidStr.ToGuidOrNull();
-            if (guidValue.HasValue)
-                return guidValue.Value;
-        }
 
         // 默认情况下返回原值
         return value;

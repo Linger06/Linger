@@ -5,6 +5,120 @@ namespace Linger.UnitTests.Extensions.Core;
 
 public partial class DateTimeExtensionsTests
 {
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void IsToday_WithUtcLocalMidnight_UsesLocalCalendarDay(int dayOffset)
+    {
+        var utcDate = DateTime.Today.AddDays(dayOffset).ToUniversalTime();
+        var expected = utcDate.ToLocalTime().Date == DateTime.Today;
+
+        Assert.Equal(expected, utcDate.IsToday());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ToDateTimeOffset_WithUtcBoundary_PreservesInstant(bool maximum)
+    {
+        var value = DateTime.SpecifyKind(maximum ? DateTime.MaxValue : DateTime.MinValue, DateTimeKind.Utc);
+
+        var result = value.ToDateTimeOffset();
+
+        Assert.Equal(value, result.UtcDateTime);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ToDateTimeOffset_WithUnspecifiedBoundary_PreservesBclRangeValidation(bool maximum)
+    {
+        var value = maximum ? DateTime.MaxValue : DateTime.MinValue;
+        var offset = TimeZoneInfo.Local.GetUtcOffset(value);
+        var utcTicks = value.Ticks - offset.Ticks;
+        if (utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks)
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => value.ToDateTimeOffset());
+        }
+        else
+        {
+            Assert.Equal(new DateTimeOffset(value), value.ToDateTimeOffset());
+        }
+    }
+
+    [Theory]
+    [InlineData("th-TH", 366)]
+    [InlineData("ar-SA", 354)]
+    public void GetDays_WithNonGregorianCulture_UsesYearContainingDate(string cultureName, int expectedDays)
+    {
+        var date = new DateTime(2024, 6, 1);
+
+        var culture = new CultureInfo(cultureName, false);
+        // 显式指定历法，避免系统默认历法改变测试所覆盖的年份。
+        culture.DateTimeFormat.Calendar = cultureName switch
+        {
+            "th-TH" => new ThaiBuddhistCalendar(),
+            "ar-SA" => new UmAlQuraCalendar(),
+            _ => throw new ArgumentOutOfRangeException(nameof(cultureName))
+        };
+
+        var result = date.GetDays(culture);
+
+        Assert.Equal(expectedDays, result);
+    }
+
+    [Theory]
+    [InlineData(1992)]
+    [InlineData(2024)]
+    public void GetDays_WithConfiguredJapaneseCalendar_UsesCalendarYearAndEra(int year)
+    {
+        var culture = new CultureInfo("ja-JP", false);
+        culture.DateTimeFormat.Calendar = new JapaneseCalendar();
+
+        var result = new DateTime(year, 6, 1).GetDays(culture);
+
+        Assert.Equal(366, result);
+    }
+
+    [Theory]
+    [InlineData(1, 365)]
+    [InlineData(2024, 366)]
+    [InlineData(9999, 365)]
+    public void GetDays_WithBoundaryYear_ReturnsFullYearDays(int year, int expectedDays)
+    {
+        Assert.Equal(expectedDays, DateTimeExtensions.GetDays(year));
+        Assert.Equal(expectedDays, new DateTime(year, 12, 31).GetDays());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1500)]
+    public void GetDays_WithCalendarYear_UsesSelectedCalendar(int year)
+    {
+        var culture = new CultureInfo("th-TH", false);
+        var calendar = culture.DateTimeFormat.Calendar;
+        var supportedYear = calendar.GetYear(calendar.MinSupportedDateTime);
+
+        Assert.Equal(calendar.GetDaysInYear(supportedYear + year),
+            DateTimeExtensions.GetDays(supportedYear + year, culture));
+    }
+
+    [Theory]
+    [InlineData(DateTimeKind.Utc)]
+    [InlineData(DateTimeKind.Local)]
+    [InlineData(DateTimeKind.Unspecified)]
+    public void GetDateDifference_WithNullSecondDate_UsesMatchingTimeBasis(DateTimeKind kind)
+    {
+        var before = kind == DateTimeKind.Utc ? DateTime.UtcNow : DateTime.Now;
+        var date = DateTime.SpecifyKind(before.AddHours(-2), kind);
+
+        var result = date.GetDateDifference(null, TimeUnit.Hours);
+
+        var after = kind == DateTimeKind.Utc ? DateTime.UtcNow : DateTime.Now;
+        Assert.InRange(result, (date - after).TotalHours, (date - before).TotalHours);
+    }
+
     [Fact]
     public void ToFormatDate_WithDefaultFormat_ReturnsFormattedDate()
     {
@@ -144,6 +258,32 @@ public partial class DateTimeExtensionsTests
         Assert.Equal(expected, result);
     }
 
+    [Theory]
+    [InlineData(TimeUnit.Months, 1)]
+    [InlineData(TimeUnit.Years, 0)]
+    public void GetDateDifference_WithAbsoluteCalendarUnits_IsSymmetric(TimeUnit unit, double expected)
+    {
+        var earlier = new DateTime(2024, 1, 15);
+        var later = new DateTime(2024, 3, 14);
+
+        var forward = earlier.GetDateDifference(later, unit, abs: true);
+        var reverse = later.GetDateDifference(earlier, unit, abs: true);
+
+        Assert.Equal(expected, forward);
+        Assert.Equal(expected, reverse);
+    }
+
+    [Fact]
+    public void GetDateDifference_WithMonthEnd_ReturnsCompleteMonth()
+    {
+        var januaryEnd = new DateTime(2024, 1, 31);
+        var februaryEnd = new DateTime(2024, 2, 29);
+
+        var result = februaryEnd.GetDateDifference(januaryEnd, TimeUnit.Months);
+
+        Assert.Equal(1, result);
+    }
+
 
 
     [Fact]
@@ -218,6 +358,14 @@ public partial class DateTimeExtensionsTests
     }
 
     [Fact]
+    public void GetCountDaysOfMonth_WithLastSupportedMonth_ReturnsDayCount()
+    {
+        var result = new DateTime(9999, 12, 15).GetCountDaysOfMonth();
+
+        Assert.Equal(31, result);
+    }
+
+    [Fact]
     public void IsToday_ReturnsCorrectResult()
     {
         // Arrange
@@ -253,25 +401,6 @@ public partial class DateTimeExtensionsTests
         Assert.True(inRange);
         Assert.False(belowRange);
         Assert.False(aboveRange);
-    }
-
-    [Fact]
-    public void DayInYear_ReturnsCorrectDayOfYear()
-    {
-        // Arrange
-        var date1 = new DateTime(2023, 1, 1);
-        var date2 = new DateTime(2023, 4, 15);
-        var date3 = new DateTime(2023, 12, 31);
-
-        // Act
-        var result1 = date1.DayInYear();
-        var result2 = date2.DayInYear();
-        var result3 = date3.DayInYear();
-
-        // Assert
-        Assert.Equal(1, result1);
-        Assert.Equal(105, result2);
-        Assert.Equal(365, result3);
     }
 
     [Theory]
@@ -418,42 +547,6 @@ public partial class DateTimeExtensionsTests
     }
 
     [Fact]
-    public void IsBefore_ReturnsCorrectResult()
-    {
-        // Arrange
-        var earlier = new DateTime(2023, 4, 10);
-        var later = new DateTime(2023, 4, 15);
-
-        // Act
-        var result1 = earlier.IsBefore(later);
-        var result2 = later.IsBefore(earlier);
-        var result3 = earlier.IsBefore(earlier);
-
-        // Assert
-        Assert.True(result1);
-        Assert.False(result2);
-        Assert.False(result3);
-    }
-
-    [Fact]
-    public void IsAfter_ReturnsCorrectResult()
-    {
-        // Arrange
-        var earlier = new DateTime(2023, 4, 10);
-        var later = new DateTime(2023, 4, 15);
-
-        // Act
-        var result1 = later.IsAfter(earlier);
-        var result2 = earlier.IsAfter(later);
-        var result3 = earlier.IsAfter(earlier);
-
-        // Assert
-        Assert.True(result1);
-        Assert.False(result2);
-        Assert.False(result3);
-    }
-
-    [Fact]
     public void StartOfDay_ReturnsCorrectDateTime()
     {
         // Arrange
@@ -509,19 +602,6 @@ public partial class DateTimeExtensionsTests
         Assert.Equal(new DateTime(2023, 4, 30, 23, 59, 59, 999), result1);
         Assert.Equal(new DateTime(2023, 2, 28, 23, 59, 59, 999), result2);
         Assert.Equal(new DateTime(2024, 2, 29, 23, 59, 59, 999), result3);
-    }
-
-    [Fact]
-    public void FirstDayOfMonth_WithNoDayOfWeek_ReturnsFirstDay()
-    {
-        // Arrange
-        var dateTime = new DateTime(2023, 4, 15);
-
-        // Act
-        var result = dateTime.FirstDayOfMonth();
-
-        // Assert
-        Assert.Equal(new DateTime(2023, 4, 1), result);
     }
 
     [Fact]
@@ -634,6 +714,24 @@ public partial class DateTimeExtensionsTests
         Assert.Equal(new DateTime(2023, 4, 15, 14, 30, 30, 500), result6);
         Assert.Equal(new DateTime(2023, 4, 15, 14, 30, 25, 750), result7);
         Assert.Equal(new DateTime(2024, 6, 20, 9, 45, 30, 750), result8);
+    }
+
+    [Theory]
+    [InlineData(DateTimeKind.Utc)]
+    [InlineData(DateTimeKind.Local)]
+    public void DateBoundaryMethods_PreserveDateTimeKind(DateTimeKind kind)
+    {
+        var dateTime = new DateTime(2024, 2, 15, 14, 30, 25, kind);
+
+        Assert.Equal(kind, dateTime.StartOfDay().Kind);
+        Assert.Equal(kind, dateTime.EndOfDay().Kind);
+        Assert.Equal(kind, dateTime.StartOfMonth().Kind);
+        Assert.Equal(kind, dateTime.EndOfMonth().Kind);
+        Assert.Equal(kind, dateTime.LastDayOfMonth().Kind);
+        Assert.Equal(kind, dateTime.EndOfYear().Kind);
+        Assert.Equal(kind, dateTime.ToDateTimeOfMode(TimeMode.Zero).Kind);
+        Assert.Equal(kind, dateTime.ToDateTimeOfMode(TimeMode.Full).Kind);
+        Assert.Equal(kind, dateTime.SetDateTime(minute: 0).Kind);
     }
 
 #if NET6_0_OR_GREATER
@@ -798,6 +896,18 @@ public partial class DateTimeExtensionsTests
         // Assert
         Assert.Equal(new DateTimeOffset(2023, 4, 15, 14, 30, 25, TimeSpan.Zero), result1);
         Assert.Null(result2);
+    }
+
+    [Fact]
+    public void ToDateTimeOffset_WithNullableUnspecifiedKind_ConvertsToLocalDateTimeOffset()
+    {
+        DateTime? dateTime = new DateTime(2023, 4, 15, 14, 30, 25, DateTimeKind.Unspecified);
+
+        var result = dateTime.ToDateTimeOffset();
+
+        Assert.NotNull(result);
+        Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(dateTime.Value), result.Value.Offset);
+        Assert.Equal(dateTime.Value, result.Value.DateTime);
     }
 
     [Fact]

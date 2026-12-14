@@ -12,7 +12,7 @@ public static partial class StringExtensions
     /// </returns>
     public static bool IsDateTime(this string value, string[] format)
     {
-        if (value == null) return false;
+        if (value is null) return false;
         return (DateTime.TryParseExact(value, format, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out _));
     }
 
@@ -26,29 +26,30 @@ public static partial class StringExtensions
     /// </returns>
     public static bool IsDateTime(this string value, string format)
     {
-        if (value == null) return false;
+        if (value is null) return false;
         return (DateTime.TryParseExact(value, format, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out _));
     }
 
     /// <summary>
-    /// Check if the specified string is equivalent to a <see cref="bool"/> type.
+    /// Determines whether the specified string can be converted to a <see cref="bool"/>.
     /// </summary>
-    /// <param name="value">The string to check.</param>
-    /// <returns>Returns true if the string is equivalent to a <see cref="bool"/> type; otherwise, false.</returns>
-    public static bool IsBoolean(this string value)
-    {
-        return bool.TryParse(value, out _);
-    }
-
-    /// <summary>
-    /// Check if the specified string is equivalent to a <see cref="Guid"/> type.
-    /// </summary>
-    /// <param name="value">The string to check.</param>
-    /// <returns>Returns true if the string is equivalent to a <see cref="Guid"/> type; otherwise, false.</returns>
-    public static bool IsGuid(this string value)
-    {
-        return Guid.TryParse(value, out _);
-    }
+    /// <param name="value">The string to evaluate.</param>
+    /// <returns><see langword="true"/> when conversion succeeds; otherwise, <see langword="false"/>.</returns>
+    /// <remarks>
+    /// Uses the same rules as <see cref="TryToBool(string?, out bool)"/>: besides <c>true</c>/<c>false</c>,
+    /// it accepts <c>1</c>/<c>0</c>, <c>yes</c>/<c>no</c>, <c>y</c>/<c>n</c> and <c>on</c>/<c>off</c>
+    /// (case-insensitive, surrounding whitespace ignored). Pair it with <see cref="ToBool(string?)"/> rather than
+    /// <see cref="bool.Parse(string)"/>, which only accepts <c>true</c>/<c>false</c>.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// if (input.IsBoolean())
+    /// {
+    ///     var flag = input.ToBool();
+    /// }
+    /// </code>
+    /// </example>
+    public static bool IsBoolean(this string value) => value.TryToBool(out _);
 
     /// <summary>
     /// Check if the specified string is equivalent to a <see cref="Guid"/> type.
@@ -125,7 +126,7 @@ public static partial class StringExtensions
 
         foreach (var c in s)
         {
-            if (!char.IsDigit(c))
+            if (!IsAsciiDigit(c))
             {
                 return false;
             }
@@ -168,7 +169,7 @@ public static partial class StringExtensions
 
         for (var i = startIndex; i < s.Length; i++)
         {
-            if (!char.IsDigit(s[i]))
+            if (!IsAsciiDigit(s[i]))
             {
                 return false;
             }
@@ -210,7 +211,7 @@ public static partial class StringExtensions
 
         foreach (var c in s)
         {
-            if (char.IsDigit(c))
+            if (IsAsciiDigit(c))
             {
                 if (foundDecimal)
                 {
@@ -290,12 +291,12 @@ public static partial class StringExtensions
             return false;
         }
 
-        if (!char.IsDigit(input[pos]))
+        if (!IsAsciiDigit(input[pos]))
         {
             return false;
         }
 
-        while (pos < input.Length && char.IsDigit(input[pos]))
+        while (pos < input.Length && IsAsciiDigit(input[pos]))
         {
             pos++;
         }
@@ -303,12 +304,12 @@ public static partial class StringExtensions
         if (pos < input.Length && input[pos] == '.')
         {
             pos++;
-            if (pos >= input.Length || !char.IsDigit(input[pos]))
+            if (pos >= input.Length || !IsAsciiDigit(input[pos]))
             {
                 return false;
             }
 
-            while (pos < input.Length && char.IsDigit(input[pos]))
+            while (pos < input.Length && IsAsciiDigit(input[pos]))
             {
                 pos++;
             }
@@ -326,12 +327,12 @@ public static partial class StringExtensions
             pos++;
         }
 
-        if (pos >= input.Length || !char.IsDigit(input[pos]))
+        if (pos >= input.Length || !IsAsciiDigit(input[pos]))
         {
             return false;
         }
 
-        while (pos < input.Length && char.IsDigit(input[pos]))
+        while (pos < input.Length && IsAsciiDigit(input[pos]))
         {
             pos++;
         }
@@ -347,15 +348,15 @@ public static partial class StringExtensions
     /// <exception cref="FormatException">Thrown when the input string is not in scientific notation.</exception>
     public static decimal ToDecimalForScientificNotation(this string input)
     {
-        decimal dData;
-        if (input.IsScientificNotation())
+        if (!input.IsScientificNotation())
         {
-            dData = Convert.ToDecimal(decimal.Parse(input, NumberStyles.Float, CultureInfo.InvariantCulture));
+            throw new FormatException($"String '{input}' is not in scientific notation.");
         }
-        else
-        {
-            throw new FormatException(nameof(input));
-        }
-        return dData;
+
+        return decimal.Parse(input, NumberStyles.Float, CultureInfo.InvariantCulture);
     }
+
+    // char.IsDigit 会接受全角、阿拉伯-印度等所有 Unicode 数字，而 InvariantCulture 下的数值解析只认 ASCII 数字；
+    // char.IsAsciiDigit 仅 .NET 7+ 提供，netstandard2.0 / net472 不可用
+    private static bool IsAsciiDigit(char c) => c is >= '0' and <= '9';
 }
