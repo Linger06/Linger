@@ -21,6 +21,7 @@ public class FtpFileSystem : RemoteFileSystemBase, IAsyncRemoteFileSystem
 {
     private const string Protocol = "FTP";
     private const char FtpPathSeparator = '/';
+    private static readonly System.Resources.ResourceManager Resources = new(typeof(FtpFileSystem));
     private readonly FtpFileSystemOptions _options;
 
     /// <summary>
@@ -76,14 +77,24 @@ public class FtpFileSystem : RemoteFileSystemBase, IAsyncRemoteFileSystem
     protected override bool IsConnected() => Client.IsConnected;
 
     /// <inheritdoc />
-    protected override async Task ConnectAsync(CancellationToken cancellationToken)
+    protected override Task ConnectAsync(CancellationToken cancellationToken) =>
+        ConnectAsync(Client, cancellationToken);
+
+    internal async Task ConnectAsync(IAsyncFtpClient client, CancellationToken cancellationToken)
     {
         try
         {
-            if (!Client.IsConnected)
+            if (!client.IsConnected)
             {
                 Logger.LogInformation("Connecting to FTP server: {Host}:{Port}", Options.Host, Options.Port);
-                await Client.AutoConnect(cancellationToken).ConfigureAwait(false);
+                // FluentFTP 在没有可用连接配置时可能返回 null，而不是抛出异常。
+                var profile = await client.AutoConnect(cancellationToken).ConfigureAwait(false);
+                if (profile is null)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new FtpException(Resources.GetString("AutoConnectFailed"));
+                }
+
                 Logger.LogInformation("Connected to FTP server: {Host}:{Port}", Options.Host, Options.Port);
             }
         }

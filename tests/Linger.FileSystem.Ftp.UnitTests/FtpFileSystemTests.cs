@@ -200,6 +200,36 @@ public class FtpFileSystemTests
     }
 
     [Fact]
+    public async Task ConnectAsync_WhenAutoConnectReturnsNull_ReportsConnectionFailureAsync()
+    {
+        using var fileSystem = new FtpFileSystem(CreateOptions());
+        var token = TestContext.Current.CancellationToken;
+        var client = new Mock<IAsyncFtpClient>(MockBehavior.Strict);
+        client.SetupGet(c => c.IsConnected).Returns(false);
+        client.Setup(c => c.AutoConnect(token)).ReturnsAsync((FtpProfile)null!);
+
+        var exception = await Assert.ThrowsAsync<FileSystemException>(() => fileSystem.ConnectAsync(client.Object, token));
+
+        Assert.Equal("Connect", exception.Operation);
+        Assert.IsType<FtpException>(exception.InnerException);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_WhenAutoConnectReturnsNullAfterCancellation_PreservesCancellationAsync()
+    {
+        using var fileSystem = new FtpFileSystem(CreateOptions());
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var client = new Mock<IAsyncFtpClient>(MockBehavior.Strict);
+        client.SetupGet(c => c.IsConnected).Returns(false);
+        client.Setup(c => c.AutoConnect(source.Token)).Callback(() => source.Cancel()).ReturnsAsync((FtpProfile)null!);
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => fileSystem.ConnectAsync(client.Object, source.Token));
+
+        Assert.Equal(source.Token, exception.CancellationToken);
+    }
+
+    [Fact]
     public async Task UploadAsync_WithOverwrite_CommitsStagedFileByRenameAsync()
     {
         using var fileSystem = new FtpFileSystem(CreateOptions());
