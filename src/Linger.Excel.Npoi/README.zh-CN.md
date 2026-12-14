@@ -6,6 +6,8 @@
 
 Linger.Excel.Npoi 是基于强大的 [NPOI](https://github.com/nissl-lab/npoi) 库实现的 Linger.Excel.Contracts 中定义的 Excel 操作接口。该包提供了高性能的 Excel 文件操作功能，无需安装 Microsoft Office。
 
+启用 `AutoFitColumns` 时，如果系统字体缺少测量列宽所需的字体表，导出会继续。受影响的列至少保留 12 个字符的宽度，已有更宽的列不会被缩小。
+
 ## 功能特点
 
 - 通过简单直观的 API 读取和写入 Excel 文件（.xlsx 和 .xls 格式）

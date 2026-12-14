@@ -1,8 +1,10 @@
 using System.Data;
 using Linger.Excel.Contracts;
 using Linger.Excel.Npoi;
+using Moq;
 using NPOI.SS.UserModel;
 using NPOI.XSSF.UserModel;
+using SixLabors.Fonts;
 using Xunit;
 
 namespace Linger.Excel.Tests;
@@ -23,6 +25,47 @@ public class NpoiStyleTests : ExcelServiceTestBase, IDisposable
     protected override IExcelService GetExcelService()
     {
         return new NpoiExcel(Options);
+    }
+
+    private sealed class FormattingExcel : NpoiExcel
+    {
+        internal void Format(ISheet sheet, int columns = 1)
+        {
+            ApplyWorksheetFormatting(sheet, 1, columns);
+        }
+    }
+
+    [Fact]
+    public void ApplyWorksheetFormatting_MissingFontTable_UsesMinimumWidth()
+    {
+        var sheet = new Mock<ISheet>();
+        sheet.Setup(s => s.AutoSizeColumn(0)).Throws(new MissingFontTableException("Missing table", "loca"));
+
+        new FormattingExcel().Format(sheet.Object, 2);
+
+        sheet.Verify(s => s.SetColumnWidth(0, 12 * 256), Times.Once);
+        sheet.Verify(s => s.AutoSizeColumn(1), Times.Once);
+    }
+
+    [Fact]
+    public void ApplyWorksheetFormatting_MissingFontTable_PreservesWiderColumn()
+    {
+        var sheet = new Mock<ISheet>();
+        sheet.Setup(s => s.AutoSizeColumn(0)).Throws(new MissingFontTableException("Missing table", "loca"));
+        sheet.Setup(s => s.GetColumnWidth(0)).Returns(24 * 256);
+
+        new FormattingExcel().Format(sheet.Object);
+
+        sheet.Verify(s => s.SetColumnWidth(0, It.IsAny<double>()), Times.Never);
+    }
+
+    [Fact]
+    public void ApplyWorksheetFormatting_UnrelatedError_Propagates()
+    {
+        var sheet = new Mock<ISheet>();
+        sheet.Setup(s => s.AutoSizeColumn(0)).Throws(new IOException());
+
+        Assert.Throws<IOException>(() => new FormattingExcel().Format(sheet.Object));
     }
 
     [Fact]

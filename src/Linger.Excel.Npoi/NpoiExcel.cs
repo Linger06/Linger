@@ -470,17 +470,30 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
     /// </summary>
     protected override void ApplyWorksheetFormatting(ISheet worksheet, int rowCount, int columnCount)
     {
-        // 设置所有单元格自动适应宽度
         if (Options.AutoFitColumns)
         {
+            // NPOI 以 1/256 个字符为列宽单位。
+            const int minimumColumnWidth = 12 * 256;
+            var fontWarningLogged = false;
             for (var i = 0; i < columnCount; i++)
             {
-                worksheet.AutoSizeColumn(i);
-                // 确保最小列宽
-                var width = worksheet.GetColumnWidth(i);
-                if (width < 256 * 12) // 约12个字符宽
+                try
                 {
-                    worksheet.SetColumnWidth(i, 256 * 12);
+                    worksheet.AutoSizeColumn(i);
+                }
+                catch (SixLabors.Fonts.MissingFontTableException ex)
+                {
+                    // 字体缺表只影响当前列的测量，不应中断导出或缩小已有列宽。
+                    if (!fontWarningLogged)
+                    {
+                        Logger.LogWarning(ex, "Cannot auto-size columns with missing font table {FontTable}. Preserving at least the minimum column width.", ex.Table);
+                        fontWarningLogged = true;
+                    }
+                }
+
+                if (worksheet.GetColumnWidth(i) < minimumColumnWidth)
+                {
+                    worksheet.SetColumnWidth(i, minimumColumnWidth);
                 }
             }
         }

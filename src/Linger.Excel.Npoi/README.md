@@ -6,6 +6,8 @@
 
 Linger.Excel.Npoi is an implementation of the Excel manipulation interfaces defined in Linger.Excel.Contracts, based on the powerful [NPOI](https://github.com/nissl-lab/npoi) library. This package provides high-performance Excel file operations without requiring Microsoft Office to be installed.
 
+With `AutoFitColumns` enabled, export continues if a system font lacks a table required to measure text. Affected columns keep their existing width or a minimum of 12 characters, whichever is greater.
+
 ## Features
 
 - Read and write Excel files (.xlsx and .xls formats) with a simple, intuitive API
