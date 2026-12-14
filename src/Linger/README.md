@@ -1,6 +1,6 @@
 # Linger.Utils
 
-[Current branch migration guide](MIGRATION.md) · [Archived 2.0.0-preview.4 guide](https://github.com/Linger06/Linger/blob/v2.0.0-preview.4/src/Linger/MIGRATION.md)
+[2.0 migration guide](https://github.com/Linger06/Linger/blob/v2.0.0/src/Linger/MIGRATION.md)
 
 [![NuGet](https://img.shields.io/nuget/v/Linger.Utils.svg)](https://www.nuget.org/packages/Linger.Utils/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -22,7 +22,7 @@ For complete examples, behavior rules, and compatibility notes, see the [detaile
 ## Installation
 
 ```bash
-dotnet add package Linger.Utils --version 2.0.0-preview.4
+dotnet add package Linger.Utils
 ```
 
 Supported target frameworks:
@@ -156,6 +156,8 @@ Reading `DescriptionAttribute` and `DisplayAttribute` belongs to `Linger.Reflect
 
 ### Authenticated encryption
 
+> **安全提示（迁移必读）**：新代码不要使用旧格式的 `AesEncrypt` / `AesDecrypt`。旧格式没有完整性校验；过时的 `AesDecrypt` 仅用于受控迁移既有旧密文，不要用它处理不可信输入。新数据请使用 `AesEncryptAuthenticated` / `AesDecryptAuthenticated`。
+
 ```csharp
 using Linger.Extensions.Core;
 
@@ -164,7 +166,7 @@ string encrypted = plaintext.AesEncryptAuthenticated(key);
 string decrypted = encrypted.AesDecryptAuthenticated(key);
 ```
 
-Authenticated encryption derives keys with PBKDF2-HMAC-SHA256 (600,000 iterations, recorded in the payload header), uses a random salt and IV, and verifies ciphertext integrity with HMAC-SHA256. Each call costs about six times as much as the previous 100,000-iteration format: a fraction of a second on .NET 8 and later, and often several seconds on .NET Framework depending on the hardware. Store production keys in a dedicated key-management service; legacy ciphertext can still be read with the obsolete `AesDecrypt`, which is intended only for migration.
+Authenticated encryption derives keys with PBKDF2-HMAC-SHA256 (600,000 iterations, recorded in the payload header), uses a random salt and IV, and verifies ciphertext integrity with HMAC-SHA256. Each call costs about six times as much as the previous 100,000-iteration format: a fraction of a second on .NET 8 and later, and often several seconds on .NET Framework depending on the hardware. Store production keys in a dedicated key-management service. For migration, decrypt existing legacy ciphertext with obsolete `AesDecrypt`, then immediately re-encrypt the plaintext with `AesEncryptAuthenticated`; use `AesDecryptAuthenticated` for authenticated payloads.
 
 ### Retries and cancellation
 
@@ -224,7 +226,7 @@ public void ProcessData(string data, IEnumerable<int> values)
 Install it when runtime metadata or expression trees are required:
 
 ```bash
-dotnet add package Linger.Reflection --version 2.0.0-preview.4
+dotnet add package Linger.Reflection
 ```
 
 The package provides expression composition, dynamic `IQueryable` ordering, runtime property access, enum attribute reading, and reflection-based `IEnumerable<T>.ToDataTable()` and `DataTable.ToList<T>()`. These APIs are not suitable for Native AOT or trimming-sensitive paths.

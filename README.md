@@ -7,15 +7,19 @@
 [![NuGet](https://img.shields.io/nuget/v/Linger.Utils.svg)](https://www.nuget.org/packages/Linger.Utils/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![.NET](https://img.shields.io/badge/.NET-11.0%20%7C%2010.0%20%7C%209.0%20%7C%208.0%20%7C%20Standard%202.0-512BD4)](https://dotnet.microsoft.com/)
-[![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)](.github/workflows/dotnet.yml)
+[![Build Status](https://github.com/Linger06/Linger/actions/workflows/dotnet.yml/badge.svg)](https://github.com/Linger06/Linger/actions/workflows/dotnet.yml)
 
 ## Features
 
 - 🚀 **High Performance** - Zero-overhead type conversions
 - 🔒 **Type Safety** - Strict type safety principles
-- 🔮 **.NET 11 RC1 Supported** - Native support for .NET 11 RC1; Polyfills are retained to provide backward compatibility for older target frameworks
+- 🔮 **.NET 11 Supported** - Polyfills are retained to provide backward compatibility for older target frameworks
 - 📦 **Modular** - Install only what you need
-- 🌐 **Cross-platform** - Supports .NET 11.0 RC1, 10.0, 9.0, 8.0, Standard 2.0, Framework 4.7.2
+- 🌐 **Cross-platform** - Supports .NET 11.0, 10.0, 9.0, 8.0, and Standard 2.0; .NET Framework 4.7.2 is supported by selected Windows-only components
+
+## Upgrading to 2.0.0
+
+If you use 1.x or a preview, start with the [2.0 migration guide](src/Linger/MIGRATION.md). JSON and reflection features now live in separate packages. Install `Linger.Json` and `Linger.Reflection` as needed, and review the data access, email, LDAP and SFTP configuration changes before deployment.
 
 ## Quick Start
 
@@ -45,7 +49,7 @@ dotnet add package Linger.DataAccess.SqlServer
 - Access relational databases with provider abstraction: install one of
     `Linger.DataAccess.SqlServer`, `Linger.DataAccess.Oracle`, or `Linger.DataAccess.Sqlite`
 - Use EF Core with extra helpers: install `Linger.EFCore`
-- Work with files across local, FTP, or SFTP: install `Linger.FileSystem`
+- For local files, install `Linger.FileSystem`. For FTP or SFTP, install `Linger.FileSystem.Ftp` or `Linger.FileSystem.Sftp`, respectively.
 - Export/import spreadsheets: install `Linger.Excel.Contracts` and exactly one provider package: `Linger.Excel.Npoi` or `Linger.Excel.ClosedXML`
 - Integrate LDAP authentication: install `Linger.Ldap.ActiveDirectory` or `Linger.Ldap.Novell`
 
@@ -78,13 +82,19 @@ public Result<User> GetUser(int id)
 | **Linger.Json** | `System.Text.Json` converters, DataTable JSON extensions, and serializer options |
 | **Linger.Results** | Functional result handling library |
 | **Linger.AspNetCore.Jwt** | JWT authentication service |
-| **Linger.DataAccess** | Database abstraction layer (SQL Server, Oracle, SQLite) |
+| **Linger.DataAccess** + provider | Database abstraction with SQL Server, Oracle, and SQLite providers |
 | **Linger.EFCore** | Entity Framework Core extensions |
-| **Linger.FileSystem** | Unified file system abstraction (Local, FTP, SFTP) |
+| **Linger.FileSystem** + provider | File system contracts and local implementation, with separate FTP and SFTP providers |
 | **Linger.Email** | Email sending functionality |
 | **Linger.Excel.Contracts** + provider | Excel abstractions plus one concrete implementation (NPOI or ClosedXML) |
 | **Linger.Dapper** | Dapper extensions |
-| **Linger.Ldap** | LDAP authentication (Active Directory, Novell) |
+| **Linger.Ldap.Contracts** + provider | LDAP contracts with Active Directory or Novell implementation |
+| **Linger.Audit** | Audit primitives |
+| **Linger.Background** | Background task support |
+| **Linger.Configuration** | Configuration extensions |
+| **Linger.HttpClient.Contracts** + **Linger.HttpClient.Standard** | HTTP client contracts and implementation |
+| **Linger.Reflection** | Reflection, expression tree, and dynamic query utilities |
+| **Linger.SharedKernel** | Shared domain components such as pagination and search models |
 
 ## Documentation
 

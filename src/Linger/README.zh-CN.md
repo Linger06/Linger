@@ -1,6 +1,6 @@
 # Linger.Utils
 
-[当前分支迁移指南](MIGRATION.zh-CN.md) · [2.0.0-preview.4 归档指南](https://github.com/Linger06/Linger/blob/v2.0.0-preview.4/src/Linger/MIGRATION.zh-CN.md)
+[2.0 迁移指南](https://github.com/Linger06/Linger/blob/v2.0.0/src/Linger/MIGRATION.zh-CN.md)
 
 [![NuGet](https://img.shields.io/nuget/v/Linger.Utils.svg)](https://www.nuget.org/packages/Linger.Utils/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -22,7 +22,7 @@
 ## 安装
 
 ```bash
-dotnet add package Linger.Utils --version 2.0.0-preview.4
+dotnet add package Linger.Utils
 ```
 
 支持的目标框架：
@@ -224,7 +224,7 @@ public void ProcessData(string data, IEnumerable<int> values)
 需要运行时元数据或表达式树时安装：
 
 ```bash
-dotnet add package Linger.Reflection --version 2.0.0-preview.4
+dotnet add package Linger.Reflection
 ```
 
 该包提供表达式组合、动态 `IQueryable` 排序、运行时属性访问、枚举特性读取，以及反射版 `IEnumerable<T>.ToDataTable()` 和 `DataTable.ToList<T>()`。这些 API 不适合 Native AOT 或对裁剪敏感的路径。

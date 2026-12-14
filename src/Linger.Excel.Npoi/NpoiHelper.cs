@@ -37,11 +37,11 @@ public static class NpoiHelper
     {
         dSheetName = string.IsNullOrEmpty(dSheetName) ? sSheet.SheetName : dSheetName;
         const int maxSheetNameLength = 31;
-        var name = dSheetName.Substring(0, Math.Min(dSheetName.Length, maxSheetNameLength));
+        var name = CreateSheetName(dSheetName, maxSheetNameLength, string.Empty);
         for (var copy = 1; dWb.GetSheet(name) is not null; copy++)
         {
             var suffix = copy == 1 ? "_Copy" : "_Copy" + copy.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            name = dSheetName.Substring(0, Math.Min(dSheetName.Length, maxSheetNameLength - suffix.Length)) + suffix;
+            name = CreateSheetName(dSheetName, maxSheetNameLength, suffix);
         }
 
         var dSheet = dWb.CreateSheet(name);
@@ -278,4 +278,14 @@ public static class NpoiHelper
         dSheet.RepeatingRows = sSheet.RepeatingRows;                //工作表顶端标题行范围
     }
     #endregion
+
+    private static string CreateSheetName(string sourceName, int maxLength, string suffix)
+    {
+        var prefixLength = Math.Min(sourceName.Length, maxLength - suffix.Length);
+#if NETCOREAPP2_1_OR_GREATER
+        return string.Concat(sourceName.AsSpan(0, prefixLength), suffix.AsSpan());
+#else
+        return sourceName.Substring(0, prefixLength) + suffix;
+#endif
+    }
 }

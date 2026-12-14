@@ -2,7 +2,7 @@
 
 Linger.Results 是一个现代化的操作结果处理库，采用函数式风格设计，帮助开发者更优雅地处理各种操作结果。通过使用 Result 模式而非异常机制，可以实现更可控、可预测的错误处理流程。
 
-> 从 1.x 升级？请参阅 [2.0 迁移指南](https://github.com/Linger06/Linger/blob/v2.0.0-preview.1/src/Linger/MIGRATION.zh-CN.md)。
+> 从 1.x 升级？请参阅 [2.0 迁移指南](https://github.com/Linger06/Linger/blob/v2.0.0/src/Linger/MIGRATION.zh-CN.md)。
 
 ## 特点
 
@@ -476,7 +476,7 @@ var message = result.FirstError.Message;
 var errors = result.Errors;
 ```
 
-### 2.0 Preview API 变更
+### 2.0 API 变更
 
 - `Result` 和 `Result<T>` 现为 sealed 类型，领域扩展请使用组合方式。
 - `Errors` 公开类型改为 `IReadOnlyList<Error>`，明确表示结果集合稳定且只读。

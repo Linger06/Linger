@@ -2,11 +2,11 @@
 
 [English](MIGRATION.md) | [中文](MIGRATION.zh-CN.md)
 
-This guide covers API and behavioral changes across Linger packages. Check the current development-branch requirements first; the replacement tables and examples below also cover upgrades starting with `2.0.0-preview.1`.
+This guide covers upgrades from 1.x and 2.0 previews. Check the deployment requirements first, then review the API replacements and examples for the packages you use.
 
-## 2.0.0-preview.5 development branch: upgrade checklist
+## Upgrade checklist for 2.0.0
 
-This section describes the current branch, not a claim about packages already published to NuGet. Source-compatible changes can still affect data formats, filtering and failure handling.
+Even if your code still compiles, data formats, filtering and failure handling may change.
 
 ### Before deployment: configure identity and transport security
 

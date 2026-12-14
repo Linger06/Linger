@@ -2,7 +2,7 @@
 
     <PropertyGroup>
         <TargetFrameworks>net11.0;net10.0;net9.0;net8.0</TargetFrameworks>
-        <Version>2.0.0-preview.5</Version>
+        <Description>Bounded background task queues and hosted workers with scoped dependency injection and cancellation support for .NET applications.</Description>
 </PropertyGroup>
   
   <ItemGroup>

@@ -255,7 +255,7 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
             case CellType.Numeric:
                 if (DateUtil.IsCellDateFormatted(cell))
                 {
-                    return GetExcelCellValue(cell.DateCellValue, true);
+                    return GetExcelDateCellValue(cell);
                 }
 
                 return GetExcelCellValue(cell.NumericCellValue);
@@ -269,7 +269,7 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
                     case CellType.Numeric:
                         if (DateUtil.IsCellDateFormatted(cell))
                         {
-                            return GetExcelCellValue(cell.DateCellValue, true);
+                            return GetExcelDateCellValue(cell);
                         }
 
                         return GetExcelCellValue(cell.NumericCellValue);
@@ -286,6 +286,16 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
             default:
                 return DBNull.Value;
         }
+    }
+
+    private object GetExcelDateCellValue(ICell cell)
+    {
+        if (cell.DateCellValue is not { } dateValue)
+        {
+            return DBNull.Value;
+        }
+
+        return GetExcelCellValue(dateValue, true);
     }
 
     /// <summary>

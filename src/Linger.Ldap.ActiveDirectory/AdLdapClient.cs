@@ -304,7 +304,7 @@ public sealed class AdLdapClient : IActiveDirectoryClient, IActiveDirectoryCrede
 
     internal static (string Attribute, string Value) ParseIdentity(string login)
     {
-        if (login.Contains("="))
+        if (ContainsCharacter(login, '='))
         {
             return (LdapUserType.Dn, login);
         }
@@ -315,7 +315,16 @@ public sealed class AdLdapClient : IActiveDirectoryClient, IActiveDirectoryCrede
             return (LdapUserType.SamAccountName, login.Substring(separator + 1));
         }
 
-        return login.Contains("@") ? (LdapUserType.Upn, login) : (LdapUserType.SamAccountName, login);
+        return ContainsCharacter(login, '@') ? (LdapUserType.Upn, login) : (LdapUserType.SamAccountName, login);
+    }
+
+    private static bool ContainsCharacter(string value, char character)
+    {
+#if NETCOREAPP2_1_OR_GREATER
+        return value.Contains(character);
+#else
+        return value.IndexOf(character) >= 0;
+#endif
     }
 
     internal static bool CanValidateIdentity(string login, string? canonical)
@@ -327,7 +336,7 @@ public sealed class AdLdapClient : IActiveDirectoryClient, IActiveDirectoryCrede
         }
 
         return ParseIdentity(login).Attribute != LdapUserType.SamAccountName ||
-            string.Equals(login, login.Contains("\\") ? canonical : canonical.Substring(separator + 1), StringComparison.OrdinalIgnoreCase);
+            string.Equals(login, ContainsCharacter(login, '\\') ? canonical : canonical.Substring(separator + 1), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

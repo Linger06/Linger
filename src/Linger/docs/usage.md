@@ -19,7 +19,7 @@
 ## Installation and namespaces
 
 ```bash
-dotnet add package Linger.Utils --version 2.0.0-preview.4
+dotnet add package Linger.Utils
 ```
 
 Common namespaces:

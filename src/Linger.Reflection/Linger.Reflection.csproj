@@ -4,7 +4,6 @@
     <PackageId>Linger.Reflection</PackageId>
     <AssemblyTitle>Linger.Reflection</AssemblyTitle>
     <Description>Reflection, expression-tree, and dynamic query utilities for Linger.</Description>
-    <Version>2.0.0-preview.5</Version>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
 

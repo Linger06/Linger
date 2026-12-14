@@ -19,7 +19,7 @@
 ## 安装与命名空间
 
 ```bash
-dotnet add package Linger.Utils --version 2.0.0-preview.4
+dotnet add package Linger.Utils
 ```
 
 常用命名空间：

@@ -7,15 +7,19 @@
 [![NuGet](https://img.shields.io/nuget/v/Linger.Utils.svg)](https://www.nuget.org/packages/Linger.Utils/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![.NET](https://img.shields.io/badge/.NET-11.0%20%7C%2010.0%20%7C%209.0%20%7C%208.0%20%7C%20Standard%202.0-512BD4)](https://dotnet.microsoft.com/)
-[![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)](.github/workflows/dotnet.yml)
+[![Build Status](https://github.com/Linger06/Linger/actions/workflows/dotnet.yml/badge.svg)](https://github.com/Linger06/Linger/actions/workflows/dotnet.yml)
 
 ## 特性
 
 - 🚀 **高性能** - 零开销类型转换
 - 🔒 **类型安全** - 严格的类型安全原则
-- 🔮 **.NET 11 RC1 已支持** - 原生支持 .NET 11 RC1；同时保留 Polyfills 以兼容旧目标框架
+- 🔮 **支持 .NET 11** - 同时保留 Polyfills 以兼容旧目标框架
 - 📦 **模块化** - 按需引入
-- 🌐 **跨平台** - 支持 .NET 11.0 RC1、10.0、9.0、8.0、Standard 2.0、Framework 4.7.2
+- 🌐 **跨平台** - 支持 .NET 11.0、10.0、9.0、8.0、Standard 2.0；部分组件支持仅适用于 Windows 的 .NET Framework 4.7.2
+
+## 升级到 2.0.0
+
+从 1.x 或预览版升级时，请先阅读 [2.0 迁移指南](src/Linger/MIGRATION.zh-CN.md)。JSON 和反射功能已拆分为独立包，使用这些功能时请分别安装 `Linger.Json` 和 `Linger.Reflection`。部署前请核对数据访问、邮件、LDAP 和 SFTP 的配置变化。
 
 ## 快速开始
 
@@ -45,8 +49,8 @@ dotnet add package Linger.DataAccess.SqlServer
 - 使用统一抽象访问关系型数据库：按数据库选择其一
     `Linger.DataAccess.SqlServer`、`Linger.DataAccess.Oracle`、`Linger.DataAccess.Sqlite`
 - 使用 EF Core 并需要增强能力：安装 `Linger.EFCore`
-- 处理本地/FTP/SFTP 文件系统：安装 `Linger.FileSystem`
-- 导入导出 Excel：安装 `Linger.Excel` 并按需选择具体 Provider 包
+- 处理本地文件：安装 `Linger.FileSystem`。使用 FTP 或 SFTP 时，分别安装 `Linger.FileSystem.Ftp` 或 `Linger.FileSystem.Sftp`。
+- 导入导出 Excel：安装 `Linger.Excel.Contracts`，并按需选择 `Linger.Excel.Npoi` 或 `Linger.Excel.ClosedXML`
 - 集成 LDAP 认证：安装 `Linger.Ldap.ActiveDirectory` 或 `Linger.Ldap.Novell`
 
 ## 基础用法
@@ -78,13 +82,19 @@ public Result<User> GetUser(int id)
 | **Linger.Json** | `System.Text.Json` 转换器、DataTable JSON 扩展和序列化选项 |
 | **Linger.Results** | 函数式结果处理库 |
 | **Linger.AspNetCore.Jwt** | JWT 认证服务 |
-| **Linger.DataAccess** | 数据库抽象层（SQL Server、Oracle、SQLite） |
+| **Linger.DataAccess** + Provider | 数据库抽象层及 SQL Server、Oracle、SQLite Provider |
 | **Linger.EFCore** | Entity Framework Core 扩展 |
-| **Linger.FileSystem** | 统一的文件系统抽象（本地、FTP、SFTP） |
+| **Linger.FileSystem** + Provider | 文件系统契约与本地实现，另有 FTP 和 SFTP 实现包 |
 | **Linger.Email** | 电子邮件发送功能 |
-| **Linger.Excel** | Excel 操作（NPOI、ClosedXML） |
+| **Linger.Excel.Contracts** + Provider | Excel 抽象与 NPOI、ClosedXML 实现 |
 | **Linger.Dapper** | Dapper 扩展 |
-| **Linger.Ldap** | LDAP 认证（Active Directory、Novell） |
+| **Linger.Ldap.Contracts** + Provider | LDAP 契约及 Active Directory、Novell 实现 |
+| **Linger.Audit** | 审计基础组件 |
+| **Linger.Background** | 后台任务支持 |
+| **Linger.Configuration** | 配置扩展 |
+| **Linger.HttpClient.Contracts** + **Linger.HttpClient.Standard** | HTTP 客户端抽象与实现 |
+| **Linger.Reflection** | 反射、表达式树和动态查询工具 |
+| **Linger.SharedKernel** | 分页、搜索模型等共享领域组件 |
 
 ## 文档
 
@@ -96,7 +106,9 @@ public Result<User> GetUser(int id)
 - [Linger.EFCore 文档](src/Linger.EFCore/README.md)
 - [Linger.FileSystem 文档](src/Linger.FileSystem/README.md)
 - [Linger.Email 文档](src/Linger.Email/README.md)
-- [Linger.Excel 文档](src/Linger.Excel/README.md)
+- [Linger.Excel.Contracts 文档](src/Linger.Excel.Contracts/README.md)
+- [Linger.Excel.Npoi 文档](src/Linger.Excel.Npoi/README.md)
+- [Linger.Excel.ClosedXML 文档](src/Linger.Excel.ClosedXML/README.md)
 - [Linger.Dapper 文档](src/Linger.Dapper/README.md)
 - [Linger.Ldap.ActiveDirectory 文档](src/Linger.Ldap.ActiveDirectory/README.zh-CN.md)
 - [Linger.Ldap.Novell 文档](src/Linger.Ldap.Novell/README.zh-CN.md)
