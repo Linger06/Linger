@@ -209,50 +209,40 @@ public class FileInfoExtensionsTests : IDisposable
     [Fact]
     public void Delete_ShouldThrowWithoutConsolidation_WhenErrorOccurs()
     {
-        string validPath = CreateTestFile("valid.txt");
-        var validFile = new FileInfo(validPath);
+        var validPath = CreateTestFile("valid.txt");
+        var remainingPath = CreateTestFile("remaining.txt");
+        // Unix 允许删除打开的文件，改用目录路径稳定触发文件删除失败。
+        var directory = Directory.CreateDirectory(Path.Combine(_testDirectory, "not-a-file"));
+        var files = new[] { new FileInfo(validPath), new FileInfo(directory.FullName), new FileInfo(remainingPath) };
 
-        string lockedPath = CreateTestFile("locked.txt");
-
-        var lockedFile = new FileInfo(lockedPath);
-
-        var files = new[] { validFile, lockedFile };
-
-        using var fs = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-
-        Assert.Throws<IOException>(() => files.Delete(false));
+        Assert.Throws<UnauthorizedAccessException>(() => files.Delete(false));
 
         Assert.False(File.Exists(validPath));
-        Assert.True(File.Exists(lockedPath));
+        Assert.True(directory.Exists);
+        Assert.True(File.Exists(remainingPath));
     }
 
     [Fact]
     public void Delete_ShouldConsolidateExceptions_WhenMultipleErrorsOccur()
     {
-        string validPath1 = CreateTestFile("valid1.txt");
-        string validPath2 = CreateTestFile("valid2.txt");
-        var validFile1 = new FileInfo(validPath1);
-        var validFile2 = new FileInfo(validPath2);
-
-        string lockedPath1 = CreateTestFile("locked1.txt");
-        string lockedPath2 = CreateTestFile("locked2.txt");
-        var lockedFile1 = new FileInfo(lockedPath1);
-        var lockedFile2 = new FileInfo(lockedPath2);
-
-        using var fs1 = new FileStream(lockedPath1, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        using var fs2 = new FileStream(lockedPath2, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-
-        var files = new[] { validFile1, lockedFile1, validFile2, lockedFile2 };
+        var validPath1 = CreateTestFile("valid1.txt");
+        var validPath2 = CreateTestFile("valid2.txt");
+        var directory1 = Directory.CreateDirectory(Path.Combine(_testDirectory, "directory1"));
+        var directory2 = Directory.CreateDirectory(Path.Combine(_testDirectory, "directory2"));
+        var files = new[]
+        {
+            new FileInfo(validPath1), new FileInfo(directory1.FullName),
+            new FileInfo(validPath2), new FileInfo(directory2.FullName)
+        };
 
         var aggregateException = Assert.Throws<AggregateException>(() => files.Delete(true));
 
         Assert.Equal(2, aggregateException.InnerExceptions.Count);
-
+        Assert.All(aggregateException.InnerExceptions, error => Assert.IsType<UnauthorizedAccessException>(error));
         Assert.False(File.Exists(validPath1));
         Assert.False(File.Exists(validPath2));
-
-        Assert.True(File.Exists(lockedPath1));
-        Assert.True(File.Exists(lockedPath2));
+        Assert.True(directory1.Exists);
+        Assert.True(directory2.Exists);
     }
 
     [Fact]
@@ -360,52 +350,38 @@ public class FileInfoExtensionsTests : IDisposable
     [Fact]
     public void MoveTo_ShouldThrowAggregateException_WhenErrorsOccur()
     {
-        string validPath = CreateTestFile("valid_move.txt", "Valid content");
-        var validFile = new FileInfo(validPath);
-
-        string lockedPath = CreateTestFile("locked_move.txt", "Locked content");
-        var lockedFile = new FileInfo(lockedPath);
-
-        string targetDir = Path.Combine(_testDirectory, "move_error_target");
-        Directory.CreateDirectory(targetDir);
-
-        using var fs = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-
-        var files = new[] { validFile, lockedFile };
+        var validPath = CreateTestFile("valid_move.txt", "Valid content");
+        var conflictPath = CreateTestFile("conflict.txt", "Source content");
+        var targetDir = Directory.CreateDirectory(Path.Combine(_testDirectory, "move_error_target")).FullName;
+        var existingPath = Path.Combine(targetDir, "conflict.txt");
+        File.WriteAllText(existingPath, "Existing content");
+        var files = new[] { new FileInfo(conflictPath), new FileInfo(validPath) };
 
         var aggregateException = Assert.Throws<AggregateException>(() => files.MoveTo(targetDir, true));
 
-        Assert.Single(aggregateException.InnerExceptions);
-
+        Assert.IsType<IOException>(Assert.Single(aggregateException.InnerExceptions));
         Assert.False(File.Exists(validPath));
         Assert.True(File.Exists(Path.Combine(targetDir, "valid_move.txt")));
-
-        Assert.True(File.Exists(lockedPath));
-        Assert.False(File.Exists(Path.Combine(targetDir, "locked_move.txt")));
+        Assert.Equal("Source content", File.ReadAllText(conflictPath));
+        Assert.Equal("Existing content", File.ReadAllText(existingPath));
     }
 
     [Fact]
     public void MoveTo_ShouldThrowDirectly_WhenConsolidateExceptionsIsFalse()
     {
-        string validPath = CreateTestFile("valid_move_direct.txt", "Valid content");
-        string lockedPath = CreateTestFile("locked_move_direct.txt", "Locked content");
-        var validFile = new FileInfo(validPath);
-        var lockedFile = new FileInfo(lockedPath);
-
-        string targetDir = Path.Combine(_testDirectory, "move_direct_target");
-        Directory.CreateDirectory(targetDir);
-
-        using var fs = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-
-        var files = new[] { lockedFile, validFile };
+        var validPath = CreateTestFile("valid_move_direct.txt", "Valid content");
+        var conflictPath = CreateTestFile("conflict.txt", "Source content");
+        var targetDir = Directory.CreateDirectory(Path.Combine(_testDirectory, "move_direct_target")).FullName;
+        var existingPath = Path.Combine(targetDir, "conflict.txt");
+        File.WriteAllText(existingPath, "Existing content");
+        var files = new[] { new FileInfo(conflictPath), new FileInfo(validPath) };
 
         Assert.Throws<IOException>(() => files.MoveTo(targetDir, false));
 
         Assert.True(File.Exists(validPath));
-        Assert.True(File.Exists(lockedPath));
-
         Assert.False(File.Exists(Path.Combine(targetDir, "valid_move_direct.txt")));
-        Assert.False(File.Exists(Path.Combine(targetDir, "locked_move_direct.txt")));
+        Assert.Equal("Source content", File.ReadAllText(conflictPath));
+        Assert.Equal("Existing content", File.ReadAllText(existingPath));
     }
 
     [Fact]

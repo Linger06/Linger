@@ -54,7 +54,16 @@ public partial class DateTimeExtensionsTests
     {
         var date = new DateTime(2024, 6, 1);
 
-        var result = date.GetDays(new CultureInfo(cultureName, false));
+        var culture = new CultureInfo(cultureName, false);
+        // 显式指定历法，避免系统默认历法改变测试所覆盖的年份。
+        culture.DateTimeFormat.Calendar = cultureName switch
+        {
+            "th-TH" => new ThaiBuddhistCalendar(),
+            "ar-SA" => new UmAlQuraCalendar(),
+            _ => throw new ArgumentOutOfRangeException(nameof(cultureName))
+        };
+
+        var result = date.GetDays(culture);
 
         Assert.Equal(expectedDays, result);
     }
