@@ -493,9 +493,9 @@ namespace Linger.FileSystem.Tests.Local
         [Fact]
         public void GetRealPath_WithDirectoryReparsePoint_ThrowsIOException()
         {
-            var targetPath = _testRootPath + "-target";
+            // 相对链接目标会基于链接所在目录解析，而非创建目标时的工作目录。
+            var targetPath = Directory.CreateDirectory(_testRootPath + "-target").FullName;
             var linkPath = Path.Combine(_testRootPath, "linkedDirectory");
-            Directory.CreateDirectory(targetPath);
 
             try
             {
@@ -509,6 +509,7 @@ namespace Linger.FileSystem.Tests.Local
 
             try
             {
+                Assert.True(Directory.Exists(linkPath));
                 Assert.Throws<IOException>(() => _fileSystem.GetRealPath(Path.Combine("linkedDirectory", "outside.txt")));
             }
             finally
