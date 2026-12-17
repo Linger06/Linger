@@ -156,7 +156,7 @@ Reading `DescriptionAttribute` and `DisplayAttribute` belongs to `Linger.Reflect
 
 ### Authenticated encryption
 
-> **安全提示（迁移必读）**：新代码不要使用旧格式的 `AesEncrypt` / `AesDecrypt`。旧格式没有完整性校验；过时的 `AesDecrypt` 仅用于受控迁移既有旧密文，不要用它处理不可信输入。新数据请使用 `AesEncryptAuthenticated` / `AesDecryptAuthenticated`。
+> **Security warning for migration.** Do not use `AesEncrypt` or `AesDecrypt` in new code. The legacy format lacks integrity checks. Use the obsolete `AesDecrypt` method only for controlled migrations of existing legacy ciphertext. Never use it on untrusted input. For new data, use `AesEncryptAuthenticated` and `AesDecryptAuthenticated`.
 
 ```csharp
 using Linger.Extensions.Core;

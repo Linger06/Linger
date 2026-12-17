@@ -11,7 +11,11 @@ public interface IActiveDirectoryClient
     /// <param name="userName">Username to validate.</param>
     /// <param name="password">Password to validate.</param>
     /// <param name="searchBase">Optional specific OU to search in.</param>
-    /// <returns>True with the unique verified profile on success; otherwise false and null. A valid password alone is not sufficient.</returns>
+    /// <returns>True with the unique verified profile on success. Credential, identity, or scope rejection returns false and null.</returns>
+    /// <exception cref="ArgumentException">The user name is blank or the password is empty.</exception>
+    /// <exception cref="InvalidOperationException">The controller address, reported name, or required domain metadata is invalid.</exception>
+    /// <exception cref="System.Runtime.InteropServices.COMException">A directory operation failed, including a failed search-account bind.</exception>
+    /// <remarks>Controller discovery failures also propagate. A valid password alone is not sufficient.</remarks>
     (bool IsValid, LdapUserInfo? LdapUserInfo) ValidateUser(
         string userName,
         string password,

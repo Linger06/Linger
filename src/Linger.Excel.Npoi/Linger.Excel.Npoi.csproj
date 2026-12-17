@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;netstandard2.0;net472</TargetFrameworks>
@@ -11,16 +11,20 @@
 
     <ItemGroup>
         <PackageReference Include="NPOI" Version="2.7.6" />
-        <PackageReference Include="System.Security.Cryptography.Xml" Version="8.0.5" Condition="'$(TargetFramework)' == 'net8.0'" />
-        <PackageReference Include="System.Security.Cryptography.Xml" Version="9.0.23" Condition="'$(TargetFramework)' == 'net9.0'" />
-        <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.15" Condition="'$(TargetFramework)' == 'net10.0'" />
-        <PackageReference Include="System.Security.Cryptography.Xml" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
-        <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.15" Condition="'$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net472'" />
+        <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.16" Condition="'$(TargetFramework)' == 'net8.0'" />
+        <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.16" Condition="'$(TargetFramework)' == 'net9.0'" />
+        <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.16" Condition="'$(TargetFramework)' == 'net10.0'" />
+        <PackageReference Include="System.Security.Cryptography.Xml" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+        <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.16" Condition="'$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net472'" />
     </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\Linger.Excel.Contracts\Linger.Excel.Contracts.csproj" />
         <ProjectReference Include="..\Linger\Linger.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <PackageReference Update="Microsoft.SourceLink.GitHub" Version="$(LingerSourceLinkVersion)" />
     </ItemGroup>
 
 </Project>

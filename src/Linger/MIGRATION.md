@@ -4,6 +4,10 @@
 
 This guide covers upgrades from 1.x and 2.0 previews. Check the deployment requirements first, then review the API replacements and examples for the packages you use.
 
+## Behavior changes in 2.1.0-preview.1
+
+AD `ValidateUser` keeps its signature. Handle `(false, null)` for rejected credentials or identity separately from directory failures. Invalid controller addresses, hostname mismatches, or missing domain metadata throw `InvalidOperationException`. Search-account logon failures and other directory `COMException` instances propagate unchanged. Test both failure paths before upgrading so a service failure does not appear as an incorrect password.
+
 ## Upgrade checklist for 2.0.0
 
 Even if your code still compiles, data formats, filtering and failure handling may change.

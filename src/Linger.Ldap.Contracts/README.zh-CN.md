@@ -280,6 +280,8 @@ public class LdapConfig
 
 无效参数和配置会在使用前被拒绝。搜索操作中的连接、TLS、绑定和目录服务器故障会以异常形式向上传递；空结果仅表示查询已成功完成但没有匹配用户。在资料验证流程中，密码正确但身份不能唯一确定、资料不可读或不在搜索范围，也不会返回成功：`(false, null)`。不要用业务 `FindUser` 再查一次来补全认证。业务搜索仍保留自定义过滤器、模糊匹配和结果上限。
 
+AD `ValidateUser` 在用户验密阶段收到 `0x8007052E` 时返回 `(false, null)`。查询账号收到同一错误时会抛出异常。其他目录操作异常继续向上传播。域控地址、名称或必要域信息异常会抛出 `InvalidOperationException`。
+
 只验密码请用 AD `IActiveDirectoryCredentialValidator.ValidateCredentials` 或 Novell `ILdapCredentialValidator.ValidateCredentialsAsync`。这条路径不要求固定域控、Who Am I 或资料读取权限，也不检查 OU 或组。需要 OU 限制或可信资料时，继续使用 `ValidateUser` / `ValidateUserAsync`，失败后不要退回只验密码。
 
 `LdapConfig.Security` 默认 `false`。AD 验密默认使用带签名和密封的 Negotiate。Novell 的用户密码和服务账号密码均须显式配置 `Security = true` 并信任 LDAPS 证书；`false` 只允许无密码匿名查询。

@@ -3,5 +3,10 @@
     <ProjectReference Include="..\..\src\Linger.Reflection\Linger.Reflection.csproj" />
     <ProjectReference Include="..\..\src\Linger.SharedKernel\Linger.SharedKernel.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Update="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Update="xunit.runner.visualstudio" Version="4.0.2" />
+    <PackageReference Update="xunit.v3" Version="4.0.4" />
+  </ItemGroup>
 
 </Project>

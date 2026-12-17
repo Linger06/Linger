@@ -27,7 +27,9 @@ jobs:
     - name: Build
       run: dotnet build Linger.slnx --configuration Release --no-restore
     - name: Test
-      run: dotnet test Linger.slnx --configuration Release --no-build --no-restore --verbosity normal
+      env:
+        DOTNET_TEST_RUNNER: Microsoft.Testing.Platform
+      run: dotnet test --solution Linger.slnx --configuration Release --no-build --no-restore --verbosity normal
 
   cross-platform-tests:
     runs-on: ubuntu-latest
@@ -42,11 +44,13 @@ jobs:
           10.0.x
           8.0.x
     - name: Test portable target frameworks
+      env:
+        DOTNET_TEST_RUNNER: Microsoft.Testing.Platform
       shell: bash
       run: |
         set -euo pipefail
         for project in tests/*/*.csproj; do
-          dotnet test "$project" --configuration Release --framework net8.0 --verbosity minimal
+          dotnet test --project "$project" --configuration Release --framework net8.0 --verbosity minimal
         done
 
   publish:

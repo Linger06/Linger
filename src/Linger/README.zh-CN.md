@@ -156,6 +156,8 @@ string name = 1.GetEnumName<Status>();
 
 ### 认证加密
 
+> **安全提示（迁移必读）** 新代码请勿使用 `AesEncrypt` 或 `AesDecrypt`。旧格式缺少完整性校验。已标记为过时的 `AesDecrypt` 仅用于在受控环境中迁移已有的旧格式密文，切勿用它处理不可信输入。新数据请使用 `AesEncryptAuthenticated` 和 `AesDecryptAuthenticated`。
+
 ```csharp
 using Linger.Extensions.Core;
 
@@ -164,7 +166,9 @@ string encrypted = plaintext.AesEncryptAuthenticated(key);
 string decrypted = encrypted.AesDecryptAuthenticated(key);
 ```
 
-认证加密使用 PBKDF2-HMAC-SHA256 派生密钥（600,000 次迭代，记录在载荷头部），使用随机 salt 和 IV，并通过 HMAC-SHA256 校验密文完整性。每次调用的开销约为此前 100,000 次迭代格式的 6 倍：在 .NET 8 及更高版本上不到一秒，在 .NET Framework 上随硬件不同常常需要数秒。生产环境应使用专用密钥管理服务保存密钥；旧格式密文可继续使用已标记过时的 `AesDecrypt` 解密，该方法仅用于迁移。
+认证加密使用 PBKDF2-HMAC-SHA256 派生密钥（600,000 次迭代，记录在载荷头部），使用随机 salt 和 IV，并通过 HMAC-SHA256 校验密文完整性。每次调用的开销约为此前 100,000 次迭代格式的 6 倍：在 .NET 8 及更高版本上不到一秒，在 .NET Framework 上随硬件不同常常需要数秒。生产环境应使用专用密钥管理服务保存密钥。
+
+迁移旧格式密文时，先用 `AesDecrypt` 解密，再立即用 `AesEncryptAuthenticated` 重新加密所得明文。解密新格式密文时，请使用 `AesDecryptAuthenticated`。
 
 ### 重试与取消
 

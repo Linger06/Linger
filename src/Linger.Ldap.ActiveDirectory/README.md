@@ -86,13 +86,49 @@ if (isValid && userInfo is not null)
 }
 ```
 
-For the `ValidateUser` profile check only, set `Url` to one controller’s actual DNS hostname (e.g. `dc01.example.com`) or leave it empty for discovery; do not use a domain name, IP, alias or load balancer. The search identity must be able to read the default domain SID, user `objectSid` and `msDS-PrincipalName`. On that controller and within the requested OU, the client resolves a unique account, validates its qualified name via ADSI Negotiate, then reads the profile by the original SID and account. Neither identity search follows referrals.
+#### ValidateUser Requirements
 
-For profile validation a correct password alone is insufficient. An unresolved, ambiguous, unreadable or out-of-scope identity does not authenticate: `(false, null)`. Do not retry via a business lookup to obtain an authenticated profile. Business queries retain their configured filters, wildcard searches and result limits.
+`ValidateUser` validates credentials, verifies the user identity, and reads a profile. Check each requirement before calling it.
 
-For password-only checks use AD `IActiveDirectoryCredentialValidator.ValidateCredentials` or Novell `ILdapCredentialValidator.ValidateCredentialsAsync`. Neither requires a pinned controller, Who Am I, or profile read access, and neither checks OU or group membership. For OU restrictions or a verified profile, keep `ValidateUser` / `ValidateUserAsync`; never fall back to password-only validation on failure.
+1. **Valid arguments.** `userName` must contain non-whitespace characters and `password` must be non-null and non-empty. Plain account names are prefixed with the configured `Domain` as `DOMAIN\user`, so that setting must match the account domain. Qualified names, UPNs, and distinguished names are preserved.
+2. **The controller's actual DNS hostname.** Prefer a full hostname such as `dc01.example.com`. `Url` must be a DNS hostname matching `RootDSE.dnsHostName`, ignoring case. IP addresses are rejected, and domain names, aliases, or load balancers cannot substitute for the controller hostname. An empty `Url` discovers a controller in the current Windows domain and applies the same checks.
+3. **A search identity with read access.** Configured `Credentials` supply the search identity, otherwise the current Windows identity is used. It must read `RootDSE.dnsHostName`, `defaultNamingContext`, the default domain's `objectSid`, and the user's `objectSid` and `msDS-PrincipalName`. The search identity may differ from the user whose password is being validated.
+4. **A user inside the search subtree.** A non-null `searchBase` argument overrides `LdapConfig.SearchBase`. A final null, empty, or whitespace value selects the default domain naming context. `SearchScope.Subtree` recursively includes child OUs, so each child OU does not need separate configuration. Neither identity search follows referrals or searches other domains.
+5. **One consistent identity.** Exactly one user must match inside the scope. Its SID must belong to the controller domain and its qualified account name must be readable and valid. A supplied `DOMAIN\user` must match the resolved domain and account. Authentication uses internal identity filters. `SearchFilter` affects business queries and cannot impose additional login restrictions.
+6. **A successful protected credential bind.** The resolved qualified account is validated through ADSI Negotiate on the same controller, whose hostname is checked again. `Security = false` enables signing and sealing. `Security = true` enables LDAPS and requires working TLS and certificate trust.
+7. **One profile after validation.** The client searches the same controller and subtree again using the original SID and account and requires exactly one result. `Attributes` controls returned profile fields. Unreturned attributes may produce empty fields, and the client does not check that every requested attribute exists. Applications needing a display name or email must validate those fields separately.
 
-`LdapConfig.Security` defaults to `false`. AD validates with signed and sealed Negotiate by default. Novell requires explicit `Security = true` and a trusted LDAPS certificate for all user and service-account password binds. With `false` it only allows passwordless anonymous queries.
+#### Results and Exceptions
+
+- Success returns `(true, userInfo)` with the verified identity's profile.
+- An out-of-scope user, ambiguous or missing identity or profile, or SID or account mismatch returns `(false, null)`. The same result applies to `ERROR_LOGON_FAILURE` (`0x8007052E`) during the user credential bind.
+- An invalid address, a hostname mismatch on either controller check, or a missing default naming context or domain SID throws `InvalidOperationException`. For example, configuring `dc01` when the controller reports `dc01.example.com` triggers this exception.
+- Other `COMException` instances are logged and rethrown unchanged. Examples include the same logon error for the search account, connection failures, and directory errors while reading the profile. Handle service failures separately and keep directory diagnostics out of user-facing messages.
+- A null, empty, or whitespace username or a null or empty password throws an argument exception. Controller discovery failures propagate.
+- `ValidateUser` does not authorize application roles or group membership. Applications must enforce those restrictions separately.
+- Do not recover from failed validation with a business `FindUser` lookup or password-only fallback, as that may bypass required scope and identity checks.
+
+For password-only checks use `IActiveDirectoryCredentialValidator.ValidateCredentials`. It does not read a profile, check OUs or groups, or require a pinned controller. Invalid credentials return `false`, while connection failures propagate. The Novell counterpart is `ILdapCredentialValidator.ValidateCredentialsAsync`, whose password binds require explicit `Security = true` and a trusted LDAPS certificate.
+
+#### Diagnostic Logging
+
+Pass an `ILogger<AdLdapClient>` to the constructor or provide it through dependency injection. Manually constructed clients without a logger use `NullLogger` and emit no logs.
+
+Enable `Debug` for the client category in your application's logging configuration. The following example uses standard logging configuration.
+
+```json
+{
+  "Logging": {
+    "LogLevel": {
+      "Linger.Ldap.ActiveDirectory.AdLdapClient": "Debug"
+    }
+  }
+}
+```
+
+Validation logs distinguish hostname mismatches, unavailable domain metadata, unexpected identity counts, SID or account mismatches, and unexpected profile counts. Rethrown `COMException` instances are logged at `Error` with `Stage`, `Server`, and `ErrorCode`. The stages are `ReadControllerMetadata`, `ReadDomainSid`, `ResolveIdentity`, `ValidateCredentials`, and `ReadProfile`. The error code is the exception's HRESULT. A failed stage alone does not establish a password error.
+
+Logs do not include passwords, search-account passwords, or profile contents. Existing logs include usernames and server names, and exception details may include directory information. Restrict log access and retention accordingly. Credential and identity rejections use `Debug`. Controller address, name, and domain metadata errors use `Error`.
 
 ### Find a Single User
 

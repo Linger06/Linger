@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;</TargetFrameworks>
@@ -6,20 +6,20 @@
             A comprehensive JWT authentication implementation for ASP.NET Core applications.
             Provides JWT token generation, validation, and refresh token functionality.
             Integrates seamlessly with ASP.NET Core authentication services.
-        </Description>        
+        </Description>
 </PropertyGroup>
 
     <ItemGroup>
 </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
   </ItemGroup>
-  
+
     <ItemGroup Condition="'$(TargetFramework)' == 'net9.0'">
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.23" />
     </ItemGroup>
@@ -29,9 +29,13 @@
 	</ItemGroup>
 
     <ItemGroup>
-      <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.23.0" />
+      <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0" />
       <ProjectReference Include="..\Linger.AspNetCore.Jwt.Contracts\Linger.AspNetCore.Jwt.Contracts.csproj" />
       <ProjectReference Include="..\Linger.Configuration\Linger.Configuration.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <PackageReference Update="Microsoft.SourceLink.GitHub" Version="$(LingerSourceLinkVersion)" />
     </ItemGroup>
 
 </Project>

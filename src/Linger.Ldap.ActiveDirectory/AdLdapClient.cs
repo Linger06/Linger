@@ -24,6 +24,7 @@ public sealed class AdLdapClient : IActiveDirectoryClient, IActiveDirectoryCrede
     // 惰性解析：域控自动发现是网络 I/O，不在构造函数中执行，避免拖慢或阻断 DI 容器启动
     private readonly Lazy<string> _url;
 
+    private const int LogonFailureHResult = unchecked((int)0x8007052E); // ERROR_LOGON_FAILURE
     private const string ObjectSid = "objectSid";
     private const string PrincipalName = "msDS-PrincipalName";
     private const string DnsHostName = "dnsHostName";
@@ -200,19 +201,13 @@ public sealed class AdLdapClient : IActiveDirectoryClient, IActiveDirectoryCrede
             _ = root.NativeObject;
             return true;
         }
-        catch (COMException ex) when (ex.ErrorCode == unchecked((int)0x8007052E)) // ERROR_LOGON_FAILURE
+        catch (COMException ex) when (ex.ErrorCode == LogonFailureHResult)
         {
             return false;
         }
     }
 
-    /// <summary>
-    /// Validates the username and password of a given user
-    /// </summary>
-    /// <param name="userName">The username to validate</param>
-    /// <param name="password">The password of the username to validate</param>
-    /// <param name="searchBase">Optional specific OU to search in. If null, uses default from config</param>
-    /// <returns>Returns True of user is valid</returns>
+    /// <inheritdoc />
     public (bool IsValid, LdapUserInfo? LdapUserInfo) ValidateUser(string userName, string password, string? searchBase = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userName);
@@ -222,30 +217,38 @@ public sealed class AdLdapClient : IActiveDirectoryClient, IActiveDirectoryCrede
         var host = NormalizeServer(_url.Value);
         if (Uri.CheckHostName(host) != UriHostNameType.Dns)
         {
-            return (false, null);
+            _logger.LogError("Active Directory server {Server} is not a DNS hostname", host);
+            throw new InvalidOperationException("Active Directory validation requires a DNS hostname.");
         }
 
         var flags = GetAuthenticationFlags(_ldapConfig.Security);
         var service = ResolveCredentials(null);
         var serviceName = BuildBindUserName(service?.BindDn);
         var serverPath = $"{LdapSchemePrefix}{host}/";
+        var stage = "ReadControllerMetadata";
         try
         {
             using var root = new DirectoryEntry(serverPath + "RootDSE", serviceName, service?.BindCredentials, flags);
             root.RefreshCache([DnsHostName, DefaultNamingContext]);
-            if (!IsPinnedController(host, root.Properties[DnsHostName].Value as string) ||
-                root.Properties[DefaultNamingContext].Value is not string domainDn)
+            var dnsHostName = root.Properties[DnsHostName].Value as string;
+            EnsurePinnedController(host, dnsHostName, stage);
+
+            if (root.Properties[DefaultNamingContext].Value is not string domainDn || string.IsNullOrWhiteSpace(domainDn))
             {
-                return (false, null);
+                _logger.LogError("Active Directory controller {Server} did not return a default naming context", host);
+                throw new InvalidOperationException("The controller did not return a default naming context.");
             }
 
+            stage = "ReadDomainSid";
             using var domain = new DirectoryEntry(serverPath + domainDn, serviceName, service?.BindCredentials, flags);
             domain.RefreshCache([ObjectSid]);
-            if (domain.Properties[ObjectSid].Value is not byte[] domainSid)
+            if (domain.Properties[ObjectSid].Value is not byte[] { Length: > 0 } domainSid)
             {
-                return (false, null);
+                _logger.LogError("Active Directory domain SID is unavailable from controller {Server}", host);
+                throw new InvalidOperationException("The domain SID is unavailable.");
             }
 
+            stage = "ResolveIdentity";
             var scope = searchBase ?? _ldapConfig.SearchBase;
             var path = serverPath + (string.IsNullOrWhiteSpace(scope) ? domainDn : scope);
             using var searchRoot = new DirectoryEntry(path, serviceName, service?.BindCredentials, flags);
@@ -253,35 +256,92 @@ public sealed class AdLdapClient : IActiveDirectoryClient, IActiveDirectoryCrede
             var (attribute, value) = ParseIdentity(login);
             using var identitySearch = CreateIdentitySearcher(searchRoot, $"({attribute}={LdapHelper.EscapeFilterValue(value)})", [ObjectSid, PrincipalName]);
             using var matches = identitySearch.FindAll();
-            if (matches.Count != 1 || matches[0].Properties[ObjectSid] is not { Count: 1 } sids || sids[0] is not byte[] sid ||
-                !IsInControllerDomain(sid, domainSid) || matches[0].Properties[PrincipalName] is not { Count: 1 } names ||
-                names[0] is not string canonical || !CanValidateIdentity(login, canonical))
+            if (matches.Count != 1)
             {
+                _logger.LogDebug("Active Directory user validation failed: identity search returned {MatchCount} matches; expected exactly one", matches.Count);
+
+                return (false, null);
+            }
+
+            if (matches[0].Properties[ObjectSid] is not { Count: 1 } sids || sids[0] is not byte[] sid)
+            {
+                _logger.LogDebug("Active Directory user validation failed: the matched identity has no readable object SID");
+
+                return (false, null);
+            }
+
+            if (!IsInControllerDomain(sid, domainSid))
+            {
+                _logger.LogDebug("Active Directory user validation failed: the matched identity is outside the controller domain");
+
+                return (false, null);
+            }
+
+            if (matches[0].Properties[PrincipalName] is not { Count: 1 } names || names[0] is not string canonical)
+            {
+                _logger.LogDebug("Active Directory user validation failed: the matched identity has no unique readable principal name");
+
+                return (false, null);
+            }
+
+            if (!CanValidateIdentity(login, canonical))
+            {
+                _logger.LogDebug("Active Directory user validation failed: the resolved principal name does not match the requested identity");
+
                 return (false, null);
             }
 
             // ADSI 的显式安全绑定接受完整域账号；既不传裸名，也不尝试简单绑定。
+            stage = nameof(ValidateCredentials);
             using var userRoot = new DirectoryEntry(serverPath + "RootDSE", canonical, password, flags);
             userRoot.RefreshCache([DnsHostName]);
-            if (!IsPinnedController(host, userRoot.Properties[DnsHostName].Value as string))
-            {
-                return (false, null);
-            }
+            EnsurePinnedController(host, userRoot.Properties[DnsHostName].Value as string, stage);
 
             // 验密后仍在同一域控和 OU 内按 SID、账号取资料，防止重命名或同名账号串用。
+            stage = "ReadProfile";
             var sam = canonical.Substring(canonical.IndexOf('\\') + 1);
             var encodedSid = "\\" + BitConverter.ToString(sid).Replace("-", "\\");
             using var profileSearch = CreateIdentitySearcher(searchRoot,
                 $"(&(objectSid={encodedSid})(sAMAccountName={LdapHelper.EscapeFilterValue(sam)}))", _ldapConfig.Attributes);
             using var profiles = profileSearch.FindAll();
 
-            return profiles.Count == 1 ? (true, profiles.ToLdapUsersInfo()[0]) : (false, null);
+            if (profiles.Count != 1)
+            {
+                _logger.LogDebug("Active Directory user validation failed: profile search returned {ProfileCount} matches; expected exactly one", profiles.Count);
+
+                return (false, null);
+            }
+
+            var profile = profiles.ToLdapUsersInfo()[0];
+            _logger.LogDebug("Active Directory user validation succeeded");
+
+            return (true, profile);
+        }
+        catch (COMException ex) when (IsUserCredentialFailure(stage, ex.ErrorCode))
+        {
+            _logger.LogDebug("Active Directory credentials rejected for {UserName} on server {Server}", userName, host);
+
+            return (false, null);
         }
         catch (COMException ex)
         {
-            _logger.LogDebug(ex, "Active Directory identity validation failed for {UserName}", userName);
+            _logger.LogError(ex, "Active Directory validation failed during {Stage} on server {Server} with error code {ErrorCode}",
+                stage, host, ex.ErrorCode);
+            throw;
+        }
+    }
 
-            return (false, null);
+    // 查询账号也可能收到相同的登录错误，只有用户绑定阶段才能将其归为凭据拒绝。
+    internal static bool IsUserCredentialFailure(string stage, int errorCode) =>
+        stage == nameof(ValidateCredentials) && errorCode == LogonFailureHResult;
+
+    internal void EnsurePinnedController(string host, string? dnsHostName, string stage)
+    {
+        if (!IsPinnedController(host, dnsHostName))
+        {
+            _logger.LogError("Active Directory server {Server} does not match controller DNS name {DnsHostName} during {Stage}",
+                host, dnsHostName, stage);
+            throw new InvalidOperationException("The configured server does not match the controller DNS hostname.");
         }
     }
 

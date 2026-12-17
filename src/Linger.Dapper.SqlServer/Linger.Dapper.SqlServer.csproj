@@ -9,7 +9,9 @@
 </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <!-- SqlClient 8 在 net8.0 和 net9.0 下只提供无法初始化工厂的占位程序集。 -->
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" Condition="'$(TargetFramework)' == 'net8.0' Or '$(TargetFramework)' == 'net9.0'" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" Condition="'$(TargetFramework)' != 'net8.0' And '$(TargetFramework)' != 'net9.0'" />
   </ItemGroup>
 
     <ItemGroup>
