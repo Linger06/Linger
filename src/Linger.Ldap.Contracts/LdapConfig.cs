@@ -48,17 +48,20 @@ public class LdapConfig
     }
 
     /// <summary>
-    /// Hostname
+    /// Controller hostname (DNS hostname without port). An LDAPS:// prefix enables <see cref="Security"/>.
+    /// An empty value discovers the domain controller on first use.
     /// </summary>
     public string Url { get; set; } = null!;
 
     /// <summary>
-    /// Whether to use LDAPS (default: false). Novell password binds require LDAPS.
+    /// Whether to use LDAPS (default: false). Also enabled when <see cref="Url"/> uses the LDAPS:// prefix.
+    /// Novell password binds require LDAPS.
     /// </summary>
     public bool Security { get; set; }
 
     /// <summary>
-    /// Domain name
+    /// NetBIOS domain name (for example, EXAMPLE) used to prefix plain account names; it must match the
+    /// domain prefix of msDS-PrincipalName, not a DNS domain name.
     /// </summary>
     public string Domain { get; set; } = null!;
 

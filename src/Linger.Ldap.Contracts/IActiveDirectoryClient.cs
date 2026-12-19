@@ -14,8 +14,8 @@ public interface IActiveDirectoryClient
     /// <returns>True with the unique verified profile on success. Credential, identity, or scope rejection returns false and null.</returns>
     /// <exception cref="ArgumentException">The user name is blank or the password is empty.</exception>
     /// <exception cref="InvalidOperationException">The controller address, reported name, or required domain metadata is invalid.</exception>
-    /// <exception cref="System.Runtime.InteropServices.COMException">A directory operation failed, including a failed search-account bind.</exception>
-    /// <remarks>Controller discovery failures also propagate. A valid password alone is not sufficient.</remarks>
+    /// <exception cref="System.Runtime.InteropServices.COMException">A directory operation failed, including a failed search-account bind or account errors such as locked, disabled, or expired passwords.</exception>
+    /// <remarks>Controller discovery failures propagate and are not cached. A valid password alone is not sufficient.</remarks>
     (bool IsValid, LdapUserInfo? LdapUserInfo) ValidateUser(
         string userName,
         string password,
@@ -71,5 +71,7 @@ public interface IActiveDirectoryCredentialValidator
 {
     /// <summary>Checks the supplied credentials over a protected connection.</summary>
     /// <returns>True on a successful bind; false for invalid credentials. Transport failures propagate.</returns>
+    /// <remarks>This path does not pin the controller or verify the resolved identity or profile. Use
+    /// <see cref="IActiveDirectoryClient.ValidateUser"/> when those checks are required.</remarks>
     bool ValidateCredentials(string userName, string password);
 }

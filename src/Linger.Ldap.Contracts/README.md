@@ -280,11 +280,11 @@ Providers take an independent snapshot of `LdapConfig`, including `Credentials` 
 
 Invalid arguments and configuration are rejected before use. Search-operation connection, TLS, bind, and directory-server failures are surfaced as exceptions; an empty result means that the query completed successfully without matching users. For profile validation a correct password alone is insufficient. An unresolved, ambiguous, unreadable or out-of-scope identity does not authenticate: `(false, null)`. Do not retry via a business lookup to obtain an authenticated profile. Business queries retain their configured filters, wildcard searches and result limits.
 
-AD `ValidateUser` returns `(false, null)` for `0x8007052E` during the user credential bind. The same error for the search account propagates, as do other directory operation failures. Invalid controller addresses, hostname mismatches, or missing domain metadata throw `InvalidOperationException`.
+AD `ValidateUser` returns `(false, null)` for `0x8007052E` during the user credential bind, and for a non-unique identity search (including `LDAP_SIZELIMIT_EXCEEDED`). The same logon error for the search account, and account authentication errors such as locked, disabled, or expired passwords, propagate. Other directory operation failures also propagate; controller discovery failures are not cached and are logged before propagating. Invalid controller addresses (including hostnames with a port), hostname mismatches, or missing domain metadata throw `InvalidOperationException`.
 
 For password-only checks use AD `IActiveDirectoryCredentialValidator.ValidateCredentials` or Novell `ILdapCredentialValidator.ValidateCredentialsAsync`. Neither requires a pinned controller, Who Am I, or profile read access, and neither checks OU or group membership. For OU restrictions or a verified profile, keep `ValidateUser` / `ValidateUserAsync`; never fall back to password-only validation on failure.
 
-`LdapConfig.Security` defaults to `false`. AD validates with signed and sealed Negotiate by default. Novell requires explicit `Security = true` and a trusted LDAPS certificate for all user and service-account password binds. With `false` it only allows passwordless anonymous queries.
+`LdapConfig.Security` defaults to `false`. AD validates with signed and sealed Negotiate by default; a `LDAPS://` prefix on `Url` automatically enables `Security`. Novell requires explicit `Security = true` and a trusted LDAPS certificate for all user and service-account password binds. With `false` it only allows passwordless anonymous queries.
 
 ## Supported Implementations
 
