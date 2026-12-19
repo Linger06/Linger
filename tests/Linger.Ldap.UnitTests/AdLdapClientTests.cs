@@ -47,6 +47,8 @@ public class AdLdapClientTests
     [Fact]
     public void IsSameAuthenticatedIdentity_MatchesSidReturnedByRootDse()
     {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "SecurityIdentifier requires Windows.");
+
         var expectedSid = new System.Security.Principal.SecurityIdentifier("S-1-5-21-1-2-3-1000");
         var expectedSidBytes = new byte[expectedSid.BinaryLength];
         expectedSid.GetBinaryForm(expectedSidBytes, 0);
