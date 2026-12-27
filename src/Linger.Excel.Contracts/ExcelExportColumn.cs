@@ -47,6 +47,7 @@ public sealed class ExcelExportColumn<T> : ExcelColumnInfo
         Required = columnInfo.Required;
         PropertyType = NormalizeDataType(columnInfo.PropertyType);
         Order = columnInfo.Order;
+        NumberFormat = columnInfo.NumberFormat;
         ValueSelector = valueSelector;
     }
 

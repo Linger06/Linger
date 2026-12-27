@@ -183,25 +183,32 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
     /// <summary>
     /// 将值写入Excel单元格并设置适当的格式
     /// </summary>
-    private void WriteValueToCell(IXLCell cell, object? value, Type declaredType)
+    private void WriteValueToCell(IXLCell cell, object? value, Type declaredType, string? columnFormat)
     {
         var cellValue = NormalizeExcelCellValue(value, declaredType);
+        var format = string.IsNullOrWhiteSpace(columnFormat) ? null : columnFormat;
+
+        if (IsTextColumnFormat(format))
+        {
+            WriteTextCell(cell, cellValue, value, format!);
+            return;
+        }
 
         switch (cellValue.Kind)
         {
             case ExcelCellValueKind.Empty:
                 cell.Value = string.Empty;
-                return;
+                break;
             case ExcelCellValueKind.DateTime:
                 cell.Value = (DateTime)cellValue.Value!;
-                cell.Style.DateFormat.Format = Options.StyleOptions.DataStyle.DateFormat;
+                cell.Style.DateFormat.Format = format ?? Options.StyleOptions.DataStyle.DateFormat;
                 break;
             case ExcelCellValueKind.Boolean:
                 cell.Value = (bool)cellValue.Value!;
                 break;
             case ExcelCellValueKind.Decimal:
                 cell.Value = (double)cellValue.Value!;
-                cell.Style.NumberFormat.Format = Options.StyleOptions.DataStyle.DecimalFormat;
+                cell.Style.NumberFormat.Format = format ?? Options.StyleOptions.DataStyle.DecimalFormat;
                 break;
             case ExcelCellValueKind.Integer:
                 var integer = (long)cellValue.Value!;
@@ -212,7 +219,7 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
                 }
 
                 cell.Value = integer;
-                cell.Style.NumberFormat.Format = Options.StyleOptions.DataStyle.IntegerFormat;
+                cell.Style.NumberFormat.Format = format ?? Options.StyleOptions.DataStyle.IntegerFormat;
                 break;
             case ExcelCellValueKind.Text:
                 cell.Value = (string)cellValue.Value!;
@@ -220,6 +227,23 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
         }
 
         // 应用边框
+        DrawBorder(cell);
+    }
+
+    /// <summary>
+    /// 列级格式为 "@" 时按文本写入，避免数值单元格参与求和等计算。
+    /// </summary>
+    private static void WriteTextCell(IXLCell cell, ExcelCellValue cellValue, object? originalValue, string format)
+    {
+        var text = cellValue.Kind switch
+        {
+            ExcelCellValueKind.Empty => string.Empty,
+            ExcelCellValueKind.Text => (string)cellValue.Value!,
+            _ => ConvertToInvariantText(originalValue!)
+        };
+
+        cell.Value = text;
+        cell.Style.NumberFormat.Format = format;
         DrawBorder(cell);
     }
 
@@ -375,7 +399,8 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
                 WriteValueToCell(
                     cell,
                     sourceRow[columnIndex],
-                    dataTable.Columns[columnIndex].DataType);
+                    dataTable.Columns[columnIndex].DataType,
+                    columnFormat: null);
             }
         }
     }
@@ -398,6 +423,11 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
     protected override void ProcessCollectionRows<T>(IXLWorksheet worksheet, List<T> list, PropertyInfo[] properties, int startRowIndex)
     {
         var exportProperties = GetExportProperties(properties);
+        var columnFormats = new string?[exportProperties.Length];
+        for (var columnIndex = 0; columnIndex < exportProperties.Length; columnIndex++)
+        {
+            columnFormats[columnIndex] = GetColumnNumberFormat(exportProperties[columnIndex]);
+        }
 
         for (var rowIndex = 0; rowIndex < list.Count; rowIndex++)
         {
@@ -405,7 +435,7 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
             {
                 var cell = worksheet.Cell(startRowIndex + rowIndex + 2, columnIndex + 1);
                 var property = exportProperties[columnIndex];
-                WriteValueToCell(cell, property.GetValue(list[rowIndex]), property.PropertyType);
+                WriteValueToCell(cell, property.GetValue(list[rowIndex]), property.PropertyType, columnFormats[columnIndex]);
             }
         }
     }
@@ -422,7 +452,7 @@ public class ClosedXmlExcel(ExcelOptions? options = null, ILogger<ClosedXmlExcel
             {
                 var cell = worksheet.Cell(startRowIndex + rowIndex + 2, columnIndex + 1);
                 var column = columns[columnIndex];
-                WriteValueToCell(cell, GetExportValue(column, items[rowIndex]), column.DataType);
+                WriteValueToCell(cell, GetExportValue(column, items[rowIndex]), column.DataType, column.NumberFormat);
             }
         }
     }

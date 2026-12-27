@@ -173,14 +173,14 @@ public class DataStyle
     public int FontSize { get; set; } = 10;
 
     /// <summary>
-    /// 数字格式 - 整数
+    /// 数字格式 - 整数；默认不添加千分位，避免编码、序号类数据被改写显示
     /// </summary>
-    public string IntegerFormat { get; set; } = "#,##0";
+    public string IntegerFormat { get; set; } = "0";
 
     /// <summary>
-    /// 数字格式 - 小数
+    /// 数字格式 - 小数；默认使用 Excel 常规格式，避免整数显示末尾小数点与浮点噪声
     /// </summary>
-    public string DecimalFormat { get; set; } = "#,##0.00";
+    public string DecimalFormat { get; set; } = "General";
 
     /// <summary>
     /// 日期格式

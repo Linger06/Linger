@@ -4,21 +4,20 @@
 
 ## 概述
 
-Linger.Excel.Npoi 是基于强大的 [NPOI](https://github.com/nissl-lab/npoi) 库实现的 Linger.Excel.Contracts 中定义的 Excel 操作接口。该包提供了高性能的 Excel 文件操作功能，无需安装 Microsoft Office。
+Linger.Excel.Npoi 是基于 [NPOI](https://github.com/nissl-lab/npoi) 实现的 `Linger.Excel.Contracts` Excel 操作接口，无需安装 Microsoft Office 即可读写 Excel 文件。
 
 启用 `AutoFitColumns` 时，如果系统字体缺少测量列宽所需的字体表，导出会继续。受影响的列至少保留 12 个字符的宽度，已有更宽的列不会被缩小。
 
 ## 功能特点
 
-- 通过简单直观的 API 读取和写入 Excel 文件（.xlsx 和 .xls 格式）
-- 将 Excel 数据转换为强类型对象集合，反之亦然
-- 支持数据表导入导出
-- 基于模板的 Excel 生成
-- 高级样式和格式化选项
-- 单元格公式支持和计算
-- 多工作表管理
+- 通过简单直观的 API 读写 Excel 文件（读取支持 .xlsx 和 .xls，导出为 .xlsx）
+- DataTable、对象集合与 DataSet 的导入导出
+- 显式列定义导出与模板生成，支持 AOT 友好路径
+- 按数据类型自动分配格式，并支持全局/列级格式覆盖
+- 通过 `IExcel<ISheet>` 回调访问原生 NPOI 对象
+- 单元格公式缓存值读取与多工作表管理
+- `NpoiHelper` 提供 .xls 转 .xlsx 与跨工作簿复制工作表
 - 全面的错误处理
-- 支持传统 Excel 格式（.xls）
 
 ## 安装
 
@@ -31,78 +30,103 @@ dotnet add package Linger.Excel.Npoi
 ### 基本设置
 
 ```csharp
-// 在 DI 容器中注册
-services.AddExcelNpoi(options => 
+// 直接创建实例
+var excel = new NpoiExcel(new ExcelOptions
 {
-    options.DefaultDateFormat = "yyyy-MM-dd";
-    options.EnableFormulaEvaluation = true;
+    AutoFitColumns = true,
+    StyleOptions = new ExcelStyleOptions
+    {
+        DataStyle = new DataStyle { DateFormat = "yyyy-MM-dd" }
+    }
 });
 
-// 或直接创建实例
-var excel = new NpoiExcel(new ExcelOptions 
-{
-    DefaultDateFormat = "yyyy-MM-dd",
-    EnableFormulaEvaluation = true
-});
+// 在 DI 容器中注册
+services.AddSingleton<IExcelService>(excel);
+services.AddSingleton<IExcel<ISheet>>(excel);
 ```
 
 ### 读取 Excel 文件
 
 ```csharp
-// 将 Excel 转换为 List<T>
+// 将工作表转换为对象列表
 var users = excel.ExcelToList<UserModel>("users.xlsx");
 
-// 将 Excel 转换为 DataTable
+// 将工作表转换为 DataTable
 var dataTable = excel.ExcelToDataTable("data.xlsx", sheetName: "Sheet1");
 
 // 从流中读取
 using var stream = File.OpenRead("data.xlsx");
-var results = excel.ExcelToList<ResultModel>(stream);
+var results = excel.StreamToList<ResultModel>(stream);
 ```
 
 ### 写入 Excel 文件
 
 ```csharp
-// 将 List<T> 转换为 Excel 文件
-var users = GetUsers(); // 您的数据源
-excel.ListToExcel(users, "users.xlsx");
+// 将对象集合导出为 Excel 文件
+var users = GetUsers();
+excel.CollectionToExcel(users, "users.xlsx", "Users");
 
-// 将 DataTable 转换为 Excel 文件
-var dataTable = GetDataTable(); // 您的数据源
+// 将 DataTable 导出为 Excel 文件
+var dataTable = GetDataTable();
 excel.DataTableToExcel(dataTable, "data.xlsx");
 
-// 导出到流（用于 Web 下载等）
-using var memoryStream = new MemoryStream();
-excel.ListToExcel(products, memoryStream);
-return File(memoryStream.ToArray(), 
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", 
+// 导出到内存流（用于 Web 下载等）
+using var memoryStream = excel.CollectionToMemoryStream(products, "Products");
+return File(
+    memoryStream.ToArray(),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "products.xlsx");
 ```
+
+### 数字与日期格式
+
+导出默认按数据类型分配格式：整数 `0`、小数 `General`、日期 `yyyy-MM-dd HH:mm:ss`。可通过 `ExcelOptions.StyleOptions.DataStyle` 全局调整，或按列覆盖：
+
+```csharp
+public class Order
+{
+    [ExcelColumn(ColumnName = "订单号", Index = 0, Format = "@")]
+    public long OrderNo { get; set; }
+
+    [ExcelColumn(ColumnName = "金额", Index = 1, Format = "¥#,##0.00")]
+    public decimal Amount { get; set; }
+}
+
+// 显式列定义同样支持列级格式
+var columns = new[]
+{
+    new ExcelExportColumn<Order>("金额", order => order.Amount, typeof(decimal))
+    {
+        NumberFormat = "¥#,##0.00"
+    }
+};
+excel.CollectionToExcel(orders, columns, "orders.xlsx");
+```
+
+`Format = "@"` 按文本写入，适合订单号、手机号等不应参与计算的编码列。
 
 ### 高级功能
 
 ```csharp
-// 多工作表操作
-var workbook = excel.CreateWorkbook();
-excel.AddSheet(workbook, "Users", users);
-excel.AddSheet(workbook, "Products", products);
-excel.SaveWorkbook(workbook, "company_data.xlsx");
+// 通过 IExcel<ISheet> 回调访问原生 NPOI 工作表
+IExcel<ISheet> advanced = excel;
+advanced.CollectionToExcel(
+    orders,
+    "sales_report.xlsx",
+    action: (sheet, properties) =>
+    {
+        sheet.GetRow(0).Height = 24 * 20;
+    },
+    sheetsName: "订单",
+    title: "订单报表",
+    styleAction: sheet =>
+    {
+        sheet.SetColumnWidth(0, 20 * 256);
+        sheet.CreateFreezePane(0, 2);
+    });
 
-// 样式设置
-excel.ListToExcel(salesData, "sales_report.xlsx", styleOptions => 
-{
-    styleOptions.HeaderBackgroundColor = "#1E90FF";
-    styleOptions.HeaderFontColor = "#FFFFFF";
-    styleOptions.AlternatingRowBackgroundColor = "#F0F8FF";
-});
-
-// 公式计算
-var options = new ExcelOptions
-{
-    EnableFormulaEvaluation = true
-};
-var excelWithFormulas = new NpoiExcel(options);
-var calculatedData = excelWithFormulas.ExcelToList<CalculationModel>("formulas.xlsx");
+// 多工作表导出：每个 DataTable 对应一个工作表
+excel.DataSetToExcel(dataSet, "company_data.xlsx");
 ```
 
 ## NPOI 特有功能
@@ -111,35 +135,14 @@ var calculatedData = excelWithFormulas.ExcelToList<CalculationModel>("formulas.x
 - `CrossCloneSheet` 遇到同名表时创建 `_Copy`、`_Copy2` 等新表，必要时缩短名称以符合 31 字符限制，不改写已有副本。
 - 导入日期格式的数值及公式缓存时遵循工作簿的 1900/1904 日期系统。
 
-### 支持传统 Excel 格式
+### 读取传统 Excel 格式
 
 ```csharp
-// 读取 .xls 文件
+// 读取 .xls 文件（导出统一生成 .xlsx）
 var legacyData = excel.ExcelToList<LegacyData>("old_data.xls");
-
-// 写入 .xls 文件
-excel.ListToExcel(legacyData, "legacy_export.xls");
 ```
 
-### 单元格注释
-
-```csharp
-// 访问 NPOI 特定功能
-IWorkbook workbook = (IWorkbook)excel.CreateWorkbook();
-ISheet sheet = workbook.CreateSheet("Comments");
-IRow row = sheet.CreateRow(0);
-ICell cell = row.CreateCell(0);
-cell.SetCellValue("带注释的单元格");
-
-// 添加注释
-IDrawing drawing = sheet.CreateDrawingPatriarch();
-IComment comment = drawing.CreateCellComment(new XSSFClientAnchor(0, 0, 0, 0, 0, 0, 5, 5));
-comment.String = new XSSFRichTextString("这是一个注释");
-comment.Author = "系统";
-cell.CellComment = comment;
-
-excel.SaveWorkbook(workbook, "with_comments.xlsx");
-```
+需要将 `.xls` 转换为 `.xlsx` 时，可使用 `NpoiHelper.ConvertToXlsx("old_data.xls", "new_data.xlsx")`。
 
 ## 依赖项
 
@@ -153,6 +156,9 @@ excel.SaveWorkbook(workbook, "with_comments.xlsx");
 
 ## 目标框架
 
+- .NET Framework 4.7.2+
 - .NET Standard 2.0+
 - .NET 8.0+
 - .NET 9.0+
+- .NET 10.0+
+- .NET 11.0+

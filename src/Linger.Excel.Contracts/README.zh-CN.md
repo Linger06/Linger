@@ -78,20 +78,22 @@ dotnet add package Linger.Excel.ClosedXML
 ### 2. 注册服务
 
 ```csharp
-// 在Startup.cs或Program.cs中
-// NPOI实现
-services.AddExcelNpoi(options =>
+// 在 Startup.cs 或 Program.cs 中注册实现
+// NPOI 实现
+services.AddSingleton<IExcelService>(_ => new NpoiExcel(new ExcelOptions
 {
-    options.DefaultDateFormat = "yyyy-MM-dd";
-    options.EnableFormulaEvaluation = true;
-});
+    AutoFitColumns = true,
+    StyleOptions = new ExcelStyleOptions
+    {
+        DataStyle = new DataStyle { DateFormat = "yyyy-MM-dd" }
+    }
+}));
 
-// 或者使用ClosedXML实现
-services.AddExcelClosedXML(options =>
+// 或者使用 ClosedXML 实现
+services.AddSingleton<IExcelService>(_ => new ClosedXmlExcel(new ExcelOptions
 {
-    options.DefaultDateFormat = "yyyy-MM-dd";
-    options.AutoFitColumns = true;
-});
+    AutoFitColumns = true
+}));
 ```
 
 ### 3. 在服务中使用
@@ -194,6 +196,59 @@ using var template = excelService.CreateExcelTemplate(columns, "Users");
 ```
 
 这些重载会直接调用列选择器并写入工作表，不使用属性反射，也不会创建中间 `DataTable`。输入不是列表时只会物化对象引用，以便提供准确的行数和工作表格式范围。
+
+### 6. 数字与日期格式
+
+导出时默认按单元格数据类型分配显示格式，调用方可以全局或按列覆盖：
+
+| 类型 | 默认格式 | 说明 |
+| --- | --- | --- |
+| 整数 | `0` | 不添加千分位，避免编码、序号被改写显示 |
+| 小数 / 浮点 | `General` | Excel 常规格式：整数不显示末尾小数点，小数保留有效精度且不显示浮点噪声 |
+| 日期 | `yyyy-MM-dd HH:mm:ss` | `DateTime` 与 `DateOnly` 均按日期写入 |
+| 文本 / 布尔 | 无 | 按原值写入 |
+
+格式优先级为“列级格式 → 类型默认格式”。列级格式为 `"@"` 时不按数字写入，而是转为文本单元格，适合订单号、手机号等编码列。
+
+```csharp
+// 全局调整类型默认格式
+var excel = new ClosedXmlExcel(new ExcelOptions
+{
+    StyleOptions = new ExcelStyleOptions
+    {
+        DataStyle = new DataStyle
+        {
+            IntegerFormat = "#,##0",
+            DecimalFormat = "#,##0.00",
+            DateFormat = "yyyy-MM-dd"
+        }
+    }
+});
+
+// 反射导出：通过列特性覆盖格式
+public class Order
+{
+    [ExcelColumn(ColumnName = "订单号", Index = 0, Format = "@")]
+    public long OrderNo { get; set; }
+
+    [ExcelColumn(ColumnName = "金额", Index = 1, Format = "¥#,##0.00")]
+    public decimal Amount { get; set; }
+
+    [ExcelColumn(ColumnName = "下单日期", Index = 2, Format = "yyyy-MM-dd")]
+    public DateTime OrderedAt { get; set; }
+}
+
+// 显式列导出：通过 NumberFormat 覆盖格式
+var columns = new[]
+{
+    new ExcelExportColumn<Order>("金额", order => order.Amount, typeof(decimal))
+    {
+        NumberFormat = "¥#,##0.00"
+    }
+};
+```
+
+`DataTable` 导出没有列元数据，使用类型默认格式；需要按列调整时使用 `IExcel<TWorksheet>` 的 `styleAction` 回调设置对应列样式。
 
 ## 📝 核心接口
 
@@ -330,14 +385,9 @@ if (result is not null)
 
 **参数说明:**
 - `headerRowIndex`: 表头行索引(0-based)。所有工作表使用相同的表头行
-- `sheetNames`: 
-  - `IEnumerable<string>?` - 要导入的工作表名称列表。传入 `null` 或空集合将导入所有工作表
-  - `string?` - 逗号分隔的工作表名称字符串(向后兼容)。自动处理空格,传入 `null` 导入所有工作表
-- `headerRowSelector`: 为每个工作表指定不同的表头行。传入工作表名称,返回该工作表的表头行索引
+- `sheetNames`: 要导入的工作表名称列表。传入 `null` 或空集合将导入所有工作表
+- `headerRowIndexSelector`: 按工作表名称返回表头行索引；返回 `null` 时使用索引 0
 - `addEmptyRow`: 是否包含空行。默认 `false`
-
-**向后兼容性:**
-框架提供了与旧版 `NPOIHelper.ImportExcelToDs` 完全兼容的方法签名,无需修改现有代码即可迁移。
 
 ### 导出DataSet为多工作表Excel
 
@@ -423,27 +473,28 @@ public class AdvancedExcelService
 
 ### 自定义Excel列映射
 
-使用特性来控制如何将对象属性映射到Excel列：
+使用 `ExcelColumnAttribute` 控制对象属性到 Excel 列的映射：
 
 ```csharp
 public class User
 {
-    [ExcelColumn(Index = 0, Name = "用户ID")]
+    [ExcelColumn(ColumnName = "用户ID", Index = 0)]
     public int Id { get; set; }
 
-    [ExcelColumn(Index = 1, Name = "用户名")]
+    [ExcelColumn(ColumnName = "用户名", Index = 1)]
     public string Username { get; set; }
 
-    [ExcelColumn(Index = 2, Name = "邮箱地址", Width = 30)]
-    public string Email { get; set; }
-
-    [ExcelColumn(Index = 3, Name = "注册日期", Format = "yyyy年MM月dd日")]
+    [ExcelColumn(ColumnName = "注册日期", Index = 2, Format = "yyyy年MM月dd日")]
     public DateTime RegistrationDate { get; set; }
 
-    [ExcelColumn(Ignore = true)]
-    public string Password { get; set; }
+    [ExcelColumn(ColumnName = "推荐码", Index = 3, Format = "@")]
+    public long ReferralCode { get; set; }
 }
 ```
+
+- 存在标注了特性的属性时，仅导出这些属性，并按 `Index` 排序；没有任何特性标注时按属性声明顺序导出全部可读属性。
+- `ColumnName` 省略时使用属性名。
+- `Format` 为列级数字/日期格式；省略时使用类型默认格式，`"@"` 表示按文本写入。
 
 ### Excel样式自定义
 
@@ -544,17 +595,3 @@ services.AddSingleton<IExcel<MyWorksheet>, MyCustomExcel>();
 ```
 
 继承 `ExcelBase<TWorkbook, TWorksheet>` 的提供方必须实现 `WriteWorkbook(TWorkbook, Stream)`。请直接写入传入的流，而不要创建 `MemoryStream`，以保留文件导出的直写行为。
-
-### 事件钩子
-
-```csharp
-excelService.BeforeExcelExport += (sender, args) =>
-{
-    Console.WriteLine($"准备导出Excel: {args.FilePath}");
-};
-
-excelService.AfterExcelImport += (sender, args) =>
-{
-    Console.WriteLine($"已完成导入Excel，共{args.RowCount}行数据");
-};
-```

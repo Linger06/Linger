@@ -1,6 +1,7 @@
 using System.Data;
 using Linger.Excel.ClosedXML;
 using Linger.Excel.Contracts;
+using Linger.Excel.Contracts.Attributes;
 using Linger.Excel.Npoi;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -158,6 +159,88 @@ public class ProviderConsistencyTests : ExcelServiceTestBase, IDisposable
             using var stream = provider.Service.DataTableToMemoryStream(sourceData);
 
             Assert.Equal("0.000", GetFirstDataCellNumberFormat(provider.Name, stream));
+        }
+    }
+
+    [Fact]
+    public void DataTableToMemoryStream_UsesLosslessDefaultFormatsAcrossProviders()
+    {
+        var sourceData = new DataTable("DefaultFormats");
+        sourceData.Columns.Add("Integer", typeof(int));
+        sourceData.Columns.Add("Decimal", typeof(decimal));
+        sourceData.Columns.Add("DateTime", typeof(DateTime));
+        sourceData.Rows.Add(20240101, 1.2345m, new DateTime(2024, 1, 15, 15, 4, 5));
+
+        foreach (var provider in CreateProviders())
+        {
+            using var stream = provider.Service.DataTableToMemoryStream(sourceData);
+            var bytes = stream.ToArray();
+
+            Assert.Equal("0", InspectDataCell(provider.Name, bytes, 0).Format);
+            Assert.Equal("General", InspectDataCell(provider.Name, bytes, 1).Format);
+            Assert.Equal("yyyy-MM-dd HH:mm:ss", InspectDataCell(provider.Name, bytes, 2).Format);
+        }
+    }
+
+    [Fact]
+    public void CollectionToMemoryStream_WithExplicitColumnNumberFormat_OverridesDefaultFormatAcrossProviders()
+    {
+        var column = new ExcelExportColumn<AttributeFormatRow>("Amount", row => row.Amount, typeof(decimal))
+        {
+            NumberFormat = "0.0000"
+        };
+        var items = new List<AttributeFormatRow> { new() { Amount = 1.2345m } };
+
+        foreach (var provider in CreateProviders())
+        {
+            using var stream = provider.Service.CollectionToMemoryStream(items, [column]);
+
+            Assert.Equal("0.0000", InspectDataCell(provider.Name, stream.ToArray(), 0).Format);
+        }
+    }
+
+    [Fact]
+    public void CollectionToMemoryStream_WithAttributeNumberFormat_OverridesDefaultFormatAcrossProviders()
+    {
+        var items = new List<AttributedFormatRow> { new() { Amount = 1.2345m } };
+
+        foreach (var provider in CreateProviders())
+        {
+            using var stream = provider.Service.CollectionToMemoryStream(items);
+
+            Assert.Equal("0.0000", InspectDataCell(provider.Name, stream.ToArray(), 0).Format);
+        }
+    }
+
+    [Fact]
+    public void CollectionToMemoryStream_WithTextFormatAttribute_WritesTextCellAcrossProviders()
+    {
+        var items = new List<TextFormatRow> { new() { Code = 20240101 } };
+
+        foreach (var provider in CreateProviders())
+        {
+            using var stream = provider.Service.CollectionToMemoryStream(items);
+            var cell = InspectDataCell(provider.Name, stream.ToArray(), 0);
+
+            Assert.True(cell.IsText);
+            Assert.Equal("20240101", cell.Text);
+            Assert.Equal("@", cell.Format);
+        }
+    }
+
+    [Fact]
+    public void CollectionToMemoryStream_WithDateOnlyProperty_WritesDateCellAcrossProviders()
+    {
+        var items = new List<DateOnlyRow> { new() { Value = new DateOnly(2024, 1, 15) } };
+
+        foreach (var provider in CreateProviders())
+        {
+            using var stream = provider.Service.CollectionToMemoryStream(items);
+            var imported = provider.Service.StreamToDataTable(stream);
+
+            Assert.NotNull(imported);
+            Assert.Equal(typeof(DateTime), imported.Columns["Value"]!.DataType);
+            Assert.Equal(new DateTime(2024, 1, 15), Assert.Single(imported.Rows.Cast<DataRow>())["Value"]);
         }
     }
 
@@ -788,6 +871,52 @@ public class ProviderConsistencyTests : ExcelServiceTestBase, IDisposable
 
             return base.Read(buffer, offset, count);
         }
+    }
+
+    private static (string Format, bool IsText, string Text) InspectDataCell(string providerName, byte[] workbookBytes, int columnIndex)
+    {
+        using var stream = new MemoryStream(workbookBytes);
+        switch (providerName)
+        {
+            case "Npoi":
+                using (var workbook = new global::NPOI.XSSF.UserModel.XSSFWorkbook(stream))
+                {
+                    var cell = workbook.GetSheetAt(0).GetRow(1).GetCell(columnIndex);
+                    var isText = cell.CellType == global::NPOI.SS.UserModel.CellType.String;
+                    return (cell.CellStyle.GetDataFormatString(), isText, isText ? cell.StringCellValue : string.Empty);
+                }
+            case "ClosedXml":
+                using (var workbook = new global::ClosedXML.Excel.XLWorkbook(stream))
+                {
+                    var cell = workbook.Worksheet(1).Cell(2, columnIndex + 1);
+                    var isText = cell.DataType == global::ClosedXML.Excel.XLDataType.Text;
+                    return (cell.Style.NumberFormat.Format, isText, isText ? cell.GetString() : string.Empty);
+                }
+            default:
+                throw new ArgumentOutOfRangeException(nameof(providerName), providerName, null);
+        }
+    }
+
+    private sealed class AttributedFormatRow
+    {
+        [ExcelColumn(ColumnName = "Amount", Index = 0, Format = "0.0000")]
+        public decimal Amount { get; set; }
+    }
+
+    private sealed class AttributeFormatRow
+    {
+        public decimal Amount { get; set; }
+    }
+
+    private sealed class TextFormatRow
+    {
+        [ExcelColumn(ColumnName = "Code", Index = 0, Format = "@")]
+        public int Code { get; set; }
+    }
+
+    private sealed class DateOnlyRow
+    {
+        public DateOnly Value { get; set; }
     }
 
     private List<(string Name, IExcelService Service)> CreateProviders(ExcelOptions? options = null)

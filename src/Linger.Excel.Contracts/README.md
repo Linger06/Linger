@@ -80,18 +80,20 @@ dotnet add package Linger.Excel.ClosedXML
 ```csharp
 // In Startup.cs or Program.cs
 // NPOI implementation
-services.AddExcelNpoi(options =>
+services.AddSingleton<IExcelService>(_ => new NpoiExcel(new ExcelOptions
 {
-    options.DefaultDateFormat = "yyyy-MM-dd";
-    options.EnableFormulaEvaluation = true;
-});
+    AutoFitColumns = true,
+    StyleOptions = new ExcelStyleOptions
+    {
+        DataStyle = new DataStyle { DateFormat = "yyyy-MM-dd" }
+    }
+}));
 
 // Or use ClosedXML implementation
-services.AddExcelClosedXML(options =>
+services.AddSingleton<IExcelService>(_ => new ClosedXmlExcel(new ExcelOptions
 {
-    options.DefaultDateFormat = "yyyy-MM-dd";
-    options.AutoFitColumns = true;
-});
+    AutoFitColumns = true
+}));
 ```
 
 ### 3. Use in Services
@@ -194,6 +196,59 @@ using var template = excelService.CreateExcelTemplate(columns, "Users");
 ```
 
 These overloads invoke the column selectors and write directly to the worksheet. They use no property reflection and create no intermediate `DataTable`. When the input is not already a list, only the object references are materialized so the exporter can determine the row count and formatting range.
+
+### 6. Number and Date Formats
+
+Exports assign a display format based on cell data type by default, and callers can override it globally or per column:
+
+| Type | Default format | Notes |
+| --- | --- | --- |
+| Integer | `0` | No thousands separator, so codes and serial numbers keep their original display |
+| Decimal / floating point | `General` | Excel General format: no trailing decimal point on integers, no floating-point noise, significant digits preserved |
+| Date / time | `yyyy-MM-dd HH:mm:ss` | Both `DateTime` and `DateOnly` are written as dates |
+| Text / boolean | None | Written as-is |
+
+Format precedence is "column format → type default". A column format of `"@"` writes a text cell instead of a number, which suits order numbers, phone numbers, and similar codes.
+
+```csharp
+// Override type defaults globally
+var excel = new ClosedXmlExcel(new ExcelOptions
+{
+    StyleOptions = new ExcelStyleOptions
+    {
+        DataStyle = new DataStyle
+        {
+            IntegerFormat = "#,##0",
+            DecimalFormat = "#,##0.00",
+            DateFormat = "yyyy-MM-dd"
+        }
+    }
+});
+
+// Reflection-based export: override formats with column attributes
+public class Order
+{
+    [ExcelColumn(ColumnName = "Order No", Index = 0, Format = "@")]
+    public long OrderNo { get; set; }
+
+    [ExcelColumn(ColumnName = "Amount", Index = 1, Format = "¥#,##0.00")]
+    public decimal Amount { get; set; }
+
+    [ExcelColumn(ColumnName = "Ordered At", Index = 2, Format = "yyyy-MM-dd")]
+    public DateTime OrderedAt { get; set; }
+}
+
+// Explicit column export: override formats with NumberFormat
+var columns = new[]
+{
+    new ExcelExportColumn<Order>("Amount", order => order.Amount, typeof(decimal))
+    {
+        NumberFormat = "¥#,##0.00"
+    }
+};
+```
+
+`DataTable` exports carry no column metadata and use the type defaults; use the `IExcel<TWorksheet>` `styleAction` callback to adjust column styles when needed.
 
 ## 📝 Core Interfaces
 
@@ -330,14 +385,9 @@ if (result is not null)
 
 **Parameter Description:**
 - `headerRowIndex`: Header row index (0-based). All worksheets use the same header row
-- `sheetNames`: 
-  - `IEnumerable<string>?` - List of worksheet names to import. Pass `null` or empty collection to import all worksheets
-  - `string?` - Comma-separated worksheet name string (backward compatible). Automatically handles whitespace, pass `null` to import all worksheets
-- `headerRowSelector`: Specify different header rows for each worksheet. Pass worksheet name, return header row index for that worksheet
+- `sheetNames`: List of worksheet names to import. Pass `null` or an empty collection to import all worksheets
+- `headerRowIndexSelector`: Returns the header row index for a worksheet name; returning `null` uses index 0
 - `addEmptyRow`: Whether to include empty rows. Default is `false`
-
-**Backward Compatibility:**
-The framework provides fully compatible method signatures with the legacy `NPOIHelper.ImportExcelToDs`, allowing migration without modifying existing code.
 
 ### Export DataSet as Multi-Sheet Excel
 
@@ -423,27 +473,28 @@ public class AdvancedExcelService
 
 ### Custom Excel Column Mapping
 
-Use attributes to control how object properties map to Excel columns:
+Use `ExcelColumnAttribute` to control how object properties map to Excel columns:
 
 ```csharp
 public class User
 {
-    [ExcelColumn(Index = 0, Name = "User ID")]
+    [ExcelColumn(ColumnName = "User ID", Index = 0)]
     public int Id { get; set; }
 
-    [ExcelColumn(Index = 1, Name = "Username")]
+    [ExcelColumn(ColumnName = "Username", Index = 1)]
     public string Username { get; set; }
 
-    [ExcelColumn(Index = 2, Name = "Email Address", Width = 30)]
-    public string Email { get; set; }
-
-    [ExcelColumn(Index = 3, Name = "Registration Date", Format = "yyyy-MM-dd")]
+    [ExcelColumn(ColumnName = "Registration Date", Index = 2, Format = "yyyy-MM-dd")]
     public DateTime RegistrationDate { get; set; }
 
-    [ExcelColumn(Ignore = true)]
-    public string Password { get; set; }
+    [ExcelColumn(ColumnName = "Referral Code", Index = 3, Format = "@")]
+    public long ReferralCode { get; set; }
 }
 ```
+
+- When any property has the attribute, only those properties are exported, ordered by `Index`. When no property has it, all readable properties are exported in declaration order.
+- `ColumnName` defaults to the property name when omitted.
+- `Format` sets the column-level number/date format; omit it to use the type default, or use `"@"` to export as text.
 
 ### Excel Style Customization
 

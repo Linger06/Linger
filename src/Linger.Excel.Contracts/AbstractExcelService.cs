@@ -293,6 +293,15 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
             return new ExcelCellValue(ExcelCellValueKind.Text, ConvertToInvariantText(value));
         }
 
+#if NET6_0_OR_GREATER
+        if (actualType == typeof(DateOnly))
+        {
+            return new ExcelCellValue(
+                ExcelCellValueKind.DateTime,
+                ((DateOnly)value).ToDateTime(TimeOnly.MinValue));
+        }
+#endif
+
         return Type.GetTypeCode(actualType) switch
         {
             TypeCode.Boolean => new ExcelCellValue(ExcelCellValueKind.Boolean, (bool)value),
@@ -382,7 +391,26 @@ public abstract class AbstractExcelService<TWorkbook, TWorksheet>(ExcelOptions? 
         return false;
     }
 
-    private static string ConvertToInvariantText(object value)
+    /// <summary>
+    /// 读取属性上的列级数字/日期格式。
+    /// </summary>
+    protected static string? GetColumnNumberFormat(MemberInfo property)
+    {
+        ArgumentNullException.ThrowIfNull(property);
+
+        var format = property.GetCustomAttribute<Attributes.ExcelColumnAttribute>()?.Format;
+        return string.IsNullOrWhiteSpace(format) ? null : format;
+    }
+
+    /// <summary>
+    /// 判断列级格式是否表示按文本导出。
+    /// </summary>
+    protected static bool IsTextColumnFormat(string? numberFormat)
+    {
+        return numberFormat is not null && string.Equals(numberFormat.Trim(), "@", StringComparison.Ordinal);
+    }
+
+    protected static string ConvertToInvariantText(object value)
     {
         return value is IFormattable formattable
             ? formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty

@@ -180,23 +180,38 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
     /// <summary>
     /// 将值写入Excel单元格并设置适当的格式
     /// </summary>
-    private void WriteValueToCell(IWorkbook workbook, IRow row, int columnIndex, object? value, Type valueType, Dictionary<Type, ICellStyle> styleCache)
+    private void WriteValueToCell(IWorkbook workbook, IRow row, int columnIndex, object? value, Type valueType,
+        Dictionary<string, ICellStyle> styleCache, string? columnFormat)
     {
         var cell = row.CreateCell(columnIndex);
         var cellValue = NormalizeExcelCellValue(value, valueType);
+        var format = string.IsNullOrWhiteSpace(columnFormat) ? null : columnFormat;
+
+        if (IsTextColumnFormat(format))
+        {
+            var text = cellValue.Kind switch
+            {
+                ExcelCellValueKind.Empty => string.Empty,
+                ExcelCellValueKind.Text => (string)cellValue.Value!,
+                _ => ConvertToInvariantText(value!)
+            };
+            cell.SetCellValue(text);
+            cell.CellStyle = GetOrCreateDataStyle(workbook, styleCache, format!);
+            DrawBorder(cell);
+            return;
+        }
 
         switch (cellValue.Kind)
         {
             case ExcelCellValueKind.Empty:
                 cell.SetCellValue(string.Empty);
-                return;
+                break;
             case ExcelCellValueKind.DateTime:
                 cell.SetCellValue((DateTime)cellValue.Value!);
                 cell.CellStyle = GetOrCreateDataStyle(
                     workbook,
                     styleCache,
-                    typeof(DateTime),
-                    Options.StyleOptions.DataStyle.DateFormat);
+                    format ?? Options.StyleOptions.DataStyle.DateFormat);
                 break;
             case ExcelCellValueKind.Boolean:
                 cell.SetCellValue((bool)cellValue.Value!);
@@ -206,16 +221,14 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
                 cell.CellStyle = GetOrCreateDataStyle(
                     workbook,
                     styleCache,
-                    typeof(int),
-                    Options.StyleOptions.DataStyle.IntegerFormat);
+                    format ?? Options.StyleOptions.DataStyle.IntegerFormat);
                 break;
             case ExcelCellValueKind.Decimal:
                 cell.SetCellValue((double)cellValue.Value!);
                 cell.CellStyle = GetOrCreateDataStyle(
                     workbook,
                     styleCache,
-                    typeof(double),
-                    Options.StyleOptions.DataStyle.DecimalFormat);
+                    format ?? Options.StyleOptions.DataStyle.DecimalFormat);
                 break;
             case ExcelCellValueKind.Text:
                 cell.SetCellValue((string)cellValue.Value!);
@@ -227,18 +240,17 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
 
     private static ICellStyle GetOrCreateDataStyle(
         IWorkbook workbook,
-        Dictionary<Type, ICellStyle> styleCache,
-        Type styleKey,
+        Dictionary<string, ICellStyle> styleCache,
         string formatString)
     {
-        if (styleCache.TryGetValue(styleKey, out var style))
+        if (styleCache.TryGetValue(formatString, out var style))
         {
             return style;
         }
 
         style = workbook.CreateCellStyle();
         style.DataFormat = workbook.CreateDataFormat().GetFormat(formatString);
-        styleCache[styleKey] = style;
+        styleCache[formatString] = style;
 
         return style;
     }
@@ -445,7 +457,7 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
     {
         var workbook = worksheet.Workbook;
 
-        var styleCache = new Dictionary<Type, ICellStyle>();
+        var styleCache = new Dictionary<string, ICellStyle>();
 
         var columnTypes = new Type[dataTable.Columns.Count];
         for (var i = 0; i < dataTable.Columns.Count; i++)
@@ -460,7 +472,7 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
             for (var columnIndex = 0; columnIndex < dataTable.Columns.Count; columnIndex++)
             {
                 var value = sourceRow[columnIndex];
-                WriteValueToCell(workbook, dataRow, columnIndex, value, columnTypes[columnIndex], styleCache);
+                WriteValueToCell(workbook, dataRow, columnIndex, value, columnTypes[columnIndex], styleCache, columnFormat: null);
             }
         }
     }
@@ -547,8 +559,13 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
     {
         var workbook = worksheet.Workbook;
         var exportProperties = GetExportProperties(properties);
+        var columnFormats = new string?[exportProperties.Length];
+        for (var columnIndex = 0; columnIndex < exportProperties.Length; columnIndex++)
+        {
+            columnFormats[columnIndex] = GetColumnNumberFormat(exportProperties[columnIndex]);
+        }
 
-        var styleCache = new Dictionary<Type, ICellStyle>();
+        var styleCache = new Dictionary<string, ICellStyle>();
 
         for (var rowIndex = 0; rowIndex < list.Count; rowIndex++)
         {
@@ -558,7 +575,8 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
                 var property = exportProperties[columnIndex];
                 WriteValueToCell(workbook, dataRow, columnIndex, property.GetValue(list[rowIndex]),
                     property.PropertyType,
-                    styleCache);
+                    styleCache,
+                    columnFormats[columnIndex]);
             }
         }
     }
@@ -570,7 +588,7 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
         IReadOnlyList<ExcelExportColumn<T>> columns, int startRowIndex)
     {
         var workbook = worksheet.Workbook;
-        var styleCache = new Dictionary<Type, ICellStyle>();
+        var styleCache = new Dictionary<string, ICellStyle>();
 
         for (var rowIndex = 0; rowIndex < items.Count; rowIndex++)
         {
@@ -584,7 +602,8 @@ public class NpoiExcel(ExcelOptions? options = null, ILogger<NpoiExcel>? logger 
                     columnIndex,
                     GetExportValue(column, items[rowIndex]),
                     column.DataType,
-                    styleCache);
+                    styleCache,
+                    column.NumberFormat);
             }
         }
     }
